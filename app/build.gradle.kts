@@ -86,6 +86,17 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
     }
 }
 
+// Hilt/Dagger read Kotlin class metadata through kotlin-metadata-jvm, and the
+// copy they resolve (2.4.x) cannot parse Kotlin 2.5 class files: the Hilt javac
+// step fails with "Provided Metadata instance has version 2.5.0, while maximum
+// supported version is 2.4.0". Keep that reader on the Kotlin version in use,
+// since a newer kotlin-metadata-jvm still reads older metadata.
+configurations.configureEach {
+    resolutionStrategy {
+        force("org.jetbrains.kotlin:kotlin-metadata-jvm:${libs.versions.kotlin.get()}")
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
