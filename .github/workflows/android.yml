@@ -105,6 +105,54 @@ jobs:
           path: app/build/reports/tests/
           if-no-files-found: ignore
 
+  # Release/R8 gate. Debug builds never run the shrinker - R8 minification and
+  # resource shrinking are release-only - so a keep-rule mistake, a dependency
+  # R8 cannot process, or a class that only survives in debug used to surface
+  # only when someone built a release by hand. This job compiles the release
+  # variant, runs R8 (minifyReleaseWithR8) and resource shrinking, and fails on
+  # any R8 error, with shrinker diagnostics uploaded for triage. The APK is
+  # unsigned on purpose: no signing config is needed to exercise the shrinker.
+  release:
+    name: Release build (R8)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configure Android SDK path
+        run: echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      # --stacktrace so an R8/keep-rule failure shows the offending task and
+      # rule in the log; R8 warnings (e.g. missing optional classes) are
+      # printed by the same task and are worth reading when this goes red.
+      - name: Build release with R8
+        run: ./gradlew assembleRelease --stacktrace
+
+      # The shrinker's own reports: keep-rule evaluation (configuration.txt),
+      # what R8 removed (usage.txt) and the entry points it kept (seeds.txt).
+      # mapping.txt is intentionally not uploaded - it is tens of MB and only
+      # needed for retracing a specific crash.
+      - name: Upload R8 reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: r8-report
+          path: |
+            app/build/outputs/mapping/release/configuration.txt
+            app/build/outputs/mapping/release/usage.txt
+            app/build/outputs/mapping/release/seeds.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
   # Compose UI test runner: instrumented `connectedDebugAndroidTest` on an
   # emulator. Runs on pushes to main and manual dispatch (not on PRs) to keep
   # CI minutes reasonable - PRs still gate androidTest compilation via the
