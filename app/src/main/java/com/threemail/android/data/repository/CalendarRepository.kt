@@ -167,8 +167,10 @@ class CalendarRepository @Inject constructor(
                 pageToken = response.nextPageToken
             } while (pageToken != null)
 
-            // Best-effort prune of rows that have finished and a full replace of what's in range.
-            dao.deleteOlderThan(account.id, endMs)
+            // Best-effort prune of THIS calendar's finished rows. The sync
+            // refreshes one calendar per call, so an account-wide prune here
+            // would delete every other calendar's history on every pass.
+            dao.deleteOlderThan(account.id, calendarId, endMs)
             if (fetched.isNotEmpty()) dao.insertAll(fetched)
         }
 

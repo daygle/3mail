@@ -60,6 +60,10 @@ class TrashCleanupWorker(
                     result.onSuccess { expungedCount += it }
                     result.getOrThrow()
                 }.onFailure { error ->
+                    // runCatching also catches CancellationException; rethrow
+                    // it so a cancelled worker stops instead of counting a
+                    // failure (and possibly retrying) on the way out.
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     if (error is RecoverableAuthException) throw error
                     failureCount++
                     Log.w(TAG, "Trash cleanup failed for account=${account.id}", error)
@@ -76,6 +80,8 @@ class TrashCleanupWorker(
                 Log.i(TAG, "Trash cleanup done. expunged=$expungedCount failures=$failureCount/${accounts.size}")
                 Result.success()
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "TrashCleanupWorker crashed", e)
             Result.retry()

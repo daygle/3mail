@@ -101,6 +101,15 @@ class MailPgpOutbound @Inject constructor(
      */
     suspend fun resolveKeys(accountId: Long, recipients: List<String>): Map<String, String> {
         val cache = accountRepository.loadAutocryptPeerKeys(accountId)
+        return resolveKeys(accountId, cache, recipients)
+    }
+
+    /** [resolveKeys] variant that reuses an already-loaded peer-key [cache]. */
+    suspend fun resolveKeys(
+        accountId: Long,
+        cache: Map<String, String>,
+        recipients: List<String>
+    ): Map<String, String> {
         val resolved = LinkedHashMap<String, String>()
         val wkdAdditions = LinkedHashMap<String, String>()
         for (raw in recipients) {
@@ -110,7 +119,12 @@ class MailPgpOutbound @Inject constructor(
                 resolved[email] = cached
                 continue
             }
-            when (val wk = wkdClient.fetch(email)) {
+            // RFC 9582 case-folds only the SHA-1 index; the `l=` query
+            // parameter must carry the local-part as written, so fetch the
+            // address as supplied while keying the cache by its lowercased
+            // form. Fetching `email` (already lowercased) makes
+            // case-sensitive WKD servers 404 every mixed-case recipient.
+            when (val wk = wkdClient.fetch(raw.trim())) {
                 is WkdClient.WkdResult.Success -> {
                     keyRingToArmored(wk.ring)?.let {
                         resolved[email] = it
@@ -149,10 +163,12 @@ class MailPgpOutbound @Inject constructor(
         plaintext: ByteArray,
         recipients: List<String>
     ): Result<CompositionOutcome> = withContext(Dispatchers.IO) {
-        val cacheSnapshot = accountRepository.loadAutocryptPeerKeys(accountId).keys
-        val resolved = resolveKeys(accountId, recipients)
-        val resolvedFromCache = resolved.keys intersect cacheSnapshot
-        val resolvedViaWkd = resolved.keys - cacheSnapshot
+        val cacheSnapshot = accountRepository.loadAutocryptPeerKeys(accountId)
+        // Reuse the snapshot: re-loading the peer-key map inside
+        // resolveKeys made every encrypted send issue the same Room read twice.
+        val resolved = resolveKeys(accountId, cacheSnapshot, recipients)
+        val resolvedFromCache = resolved.keys intersect cacheSnapshot.keys
+        val resolvedViaWkd = resolved.keys - cacheSnapshot.keys
         val unresolvable = recipients.map { it.lowercase() }.toSet() - resolved.keys
 
         // Parse every resolved keydata up-front, exactly once per entry.

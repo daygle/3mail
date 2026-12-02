@@ -291,7 +291,9 @@ internal object PgpEngine {
      * when the signer's key was found (own or peer),
      * [SignatureStatus.KEY_MISSING] when the one-pass packet names a key
      * that is neither ours nor in [peerKeys], [SignatureStatus.NONE] for
-     * unsigned ciphers. Throws on structural or integrity failures.
+     * unsigned ciphers. Throws on structural or integrity failures - including
+     * a SEIPD packet that carries no MDC at all, which is rejected rather than
+     * decrypted (an unprotected packet can be modified in the delivery path).
      */
     fun decryptAndVerify(
         secretRing: PGPSecretKeyRing,
@@ -358,8 +360,18 @@ internal object PgpEngine {
         }
         val plain = plainBytes
             ?: throw IllegalArgumentException("Decrypted payload has no literal-data packet")
-        // MDC check only after the stream is fully consumed.
-        if (matched != null && matched.isIntegrityProtected && !matched.verify()) {
+        val encryption = matched
+            ?: throw IllegalArgumentException("No matching recipient key in cipher")
+        // Fail closed on a missing MDC: a SEIPD packet without one can be
+        // modified in the delivery path without detection (the classic EFAIL
+        // malleability vector), so treat "no integrity packet" as a failure
+        // instead of showing unauthenticated plaintext. Everything this app
+        // writes is integrity protected; only legacy third-party mail is
+        // affected. Verify the MDC after the stream is fully consumed.
+        if (!encryption.isIntegrityProtected) {
+            throw IllegalStateException("Message is not integrity protected (no MDC)")
+        }
+        if (!encryption.verify()) {
             throw IllegalStateException("Message failed integrity (MDC) check")
         }
 

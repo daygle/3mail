@@ -15,10 +15,21 @@ internal object ServerHosts {
         email.trim().endsWith("@$domain", ignoreCase = true)
 
     /**
-     * Rewrites the protocol label in an inferred host - `imap.example.com` or
-     * `POP.example.com` becomes `smtp.example.com` - leaving the rest intact.
-     * Returns null when there is no host to rewrite.
+     * Rewrites a LEADING protocol label in an inferred host -
+     * `imap.example.com` or `POP.example.com` becomes `smtp.example.com` -
+     * leaving the rest intact. Only the leading label is rewritten (a blanket
+     * `replace` turned `imap.imaplab.net` into `smtp.smtplab.net`); a host
+     * without the label is returned unchanged, since providers commonly serve
+     * SMTP on the same name as IMAP. Returns null only when there is no host
+     * at all.
      */
-    fun smtpFor(incomingServer: String?, label: String): String? =
-        incomingServer?.replace(label, "smtp", ignoreCase = true)
+    fun smtpFor(incomingServer: String?, label: String): String? {
+        if (incomingServer.isNullOrBlank()) return null
+        val prefix = "$label."
+        return if (incomingServer.startsWith(prefix, ignoreCase = true)) {
+            "smtp." + incomingServer.substring(prefix.length)
+        } else {
+            incomingServer
+        }
+    }
 }

@@ -31,7 +31,7 @@ A modern, full-featured Android mail client supporting IMAP (push), Gmail (OAuth
 - **Drafts** saved to the server's Drafts folder.
 - **Offline outbox**: composed mail is queued locally and delivered by a `SendMailWorker` with network-constrained retry, so a send survives connectivity loss and process death instead of being lost on a failed immediate call.
 - **Full-text search** across cached messages.
-- **Google Calendar** integration - read/write via the Google Calendar API, Material 3 month grid, per-day agenda, event create/edit via `DatePicker`/`TimePicker`. **Multi-account filter chip strip** above the grid whenever multiple Google accounts have `calendarSyncEnabled` enabled - scope to one account or aggregate all. Room-cached for offline viewing, kept warm by a periodic `CalendarSyncWorker` (~6 months back / ~12 weeks forward). Per-account `calendarSyncEnabled` flag.
+- **Google Calendar** integration - read/write via the Google Calendar API, Material 3 month grid, per-day agenda, event create/edit via `DatePicker`/`TimePicker`. **Multi-account filter chip strip** above the grid whenever multiple Google accounts have `calendarSyncEnabled` enabled - scope to one account or aggregate all. Room-cached for offline viewing, kept warm by a periodic `CalendarSyncWorker` (~1 month back / ~12 weeks forward). Per-account `calendarSyncEnabled` flag.
 - **Notifications** for new mail, plus a launcher-badge counter.
 - **Push for IMAP**: a foreground `ImapIdleService` keeps an idle connection per account, drives immediate sync on `IdleEvent.NewMail`, and survives process death via `START_STICKY`.
 - **Incremental background sync**: `MailSyncWorker` with UID pagination for IMAP and `internalDate` cursor for Gmail.
@@ -43,25 +43,25 @@ A modern, full-featured Android mail client supporting IMAP (push), Gmail (OAuth
 
 ## Tech Stack
 
-- **Kotlin** 2.4.10 + **Jetpack Compose** (Compose BOM 2026.06.01)
+- **Kotlin** 2.4.21 + **Jetpack Compose** (Compose BOM 2026.11.01)
 - **Hilt** 2.60.1 for dependency injection. Note: `androidx.hilt:hilt-work` is intentionally **not** used - see [`sync/ThreeMailWorkerFactory.kt`](app/src/main/java/com/threemail/android/sync/ThreeMailWorkerFactory.kt) for the manual `WorkerFactory` dispatch that replaces `@HiltWorker` under KSP2.
-- **Room** 2.8.4 (local database at schema version 26; migrations `MIGRATION_4_5` … `MIGRATION_25_26` in [`Migrations.kt`](app/src/main/java/com/threemail/android/data/local/migrations/Migrations.kt)). Schema JSON export is currently disabled (see note in `app/build.gradle.kts`) - so `app/schemas/` holds the last exported versions, 5-7, rather than the live schema.
-- **Bouncy Castle** 1.85 (`bcpg-jdk18on` + `bcprov-jdk18on`) for the in-app OpenPGP path (key generation, PGP/MIME sign+encrypt, decrypt+verify)
-- **WorkManager** 2.11.2 for background sync (manual worker dispatch via `ThreeMailWorkerFactory`)
-- **DataStore** 1.2.1 (preferences)
-- **JavaMail (`android-mail`)** 1.6.8 + Apache Commons Net 3.13.0 for IMAP / SMTP
+- **Room** 2.8.5 (local database at schema version 26; migrations `MIGRATION_4_5` … `MIGRATION_25_26` in [`Migrations.kt`](app/src/main/java/com/threemail/android/data/local/migrations/Migrations.kt)). Schema JSON export is currently disabled (see note in `app/build.gradle.kts`), so no `app/schemas/` snapshot is kept in the tree.
+- **Bouncy Castle** 1.87 (`bcpg-jdk18on` + `bcprov-jdk18on`) for the in-app OpenPGP path (key generation, PGP/MIME sign+encrypt, decrypt+verify)
+- **WorkManager** 2.12.0 for background sync (manual worker dispatch via `ThreeMailWorkerFactory`)
+- **DataStore** 1.3.0 (preferences)
+- **JavaMail (`android-mail`)** 1.6.8 (bundles `android-activation`) for IMAP / SMTP
 - **Google Sign-In** via **Credential Manager** + **Google Identity Services** (`com.google.android.libraries.identity.googleid`) for the Gmail / Calendar OAuth2 flow
 - **Gmail REST API** + **Google Calendar API** for Gmail/Calendar features
-- **Coil** 3.5.0 for Compose image loading (avatars, attachments)
+- **Coil** 3.6.3 for Compose image loading (avatars, attachments)
 - **Direct Android Keystore** (`AES/GCM/NoPadding` with 256-bit key + per-email AAD) + base64-encoded `SharedPreferences` for credential storage. Replaces the deprecated `androidx.security.crypto.EncryptedSharedPreferences` - see [`data/security/CredentialStore.kt`](app/src/main/java/com/threemail/android/data/security/CredentialStore.kt).
-- **JUnit 4** + **Robolectric** 4.16.1 + **kotlinx-coroutines-test** for JVM unit tests
-- **Android Gradle Plugin** 9.3.0, Gradle 9.6.1, Java 17, KSP 2.3.10
+- **JUnit 4** + **Robolectric** 4.18.1 + **kotlinx-coroutines-test** for JVM unit tests
+- **Android Gradle Plugin** 9.5.3, Gradle 9.9.3, Java 17, KSP 2.3.14
 
 ## Setup
 
 1. **Android Studio**: open the project (latest stable recommended).
-2. **Android SDK levels** (set in `app/build.gradle.kts`): `minSdk = 31` (Android 12), `targetSdk = 35` (Android 15), `compileSdk = 37` (compileSdk is decoupled from targetSdk - several AAR metadata entries in the dependency tree require `minCompileSdk ≥ 36`, but `targetSdk` stays at 35 so runtime behaviour is unchanged).
-3. **Gradle wrapper**: `gradle-wrapper.jar` and `gradle-wrapper.properties` are committed; CI pins Gradle **9.6.1** to match.
+2. **Android SDK levels** (set in `app/build.gradle.kts`): `minSdk = 31` (Android 12), `targetSdk = 35` (Android 15), `compileSdk = 37.2` (compileSdk is decoupled from targetSdk - several AAR metadata entries in the dependency tree require `minCompileSdk ≥ 36`, but `targetSdk` stays at 35 so runtime behaviour is unchanged).
+3. **Gradle wrapper**: `gradle-wrapper.jar` and `gradle-wrapper.properties` are committed; CI pins Gradle **9.9.3** to match.
 4. **OAuth Web Client ID**: replace `YOUR_WEB_CLIENT_ID` in `app/src/main/res/values/strings.xml` with your OAuth 2.0 Web Client ID from the [Google Cloud Console](https://console.cloud.google.com/). Required for Gmail sign-in and the Google Calendar API.
 5. **Build**: `./gradlew assembleDebug` (or run from Android Studio). JVM unit tests: `./gradlew testDebugUnitTest`. Android lint: `./gradlew lintDebug`. Instrumented Compose UI tests (needs a device or emulator): `./gradlew connectedDebugAndroidTest`.
 
@@ -108,7 +108,7 @@ The fix, [`sync/ThreeMailWorkerFactory.kt`](app/src/main/java/com/threemail/andr
 
 **`build`** (every push/PR to `main`):
 
-- JDK 17 (Temurin) + Gradle 9.6.1 (via `gradle/actions/setup-gradle@v4`)
+- JDK 17 (Temurin) + Gradle 9.9.3 (via `gradle/actions/setup-gradle@v4`)
 - `./gradlew testDebugUnitTest --stacktrace` (Robolectric + JVM tests, including the Compose UI label-audit suite in `app/src/test/java/com/threemail/android/ui/`)
 - `./gradlew assembleDebug --stacktrace` and `./gradlew assembleDebugAndroidTest --stacktrace` (the latter gates androidTest compilation on PRs without needing an emulator)
 - `./gradlew lintDebug --stacktrace` (gating: the report is clean, so any newly introduced lint error turns CI red)

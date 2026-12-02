@@ -156,10 +156,18 @@ class Pop3Client(private val account: Account) {
         try {
             withInbox(Folder.READ_ONLY) { inbox ->
                 val count = inbox.messageCount
-                if (count == 0 || sinceNumber >= count) {
-                    return@withInbox RemoteFetch(emptyList(), maxOf(sinceNumber, count.toLong()))
+                // POP3 message numbers are positional: deleting mail renumbers
+                // everything below the cursor. Clamp the cursor to the current
+                // count first, otherwise a mailbox that shrank below it (e.g.
+                // 100 cached -> 90 on the server) keeps satisfying
+                // `sinceNumber >= count` forever and never fetches new mail
+                // again - and once it grows back, `start` skips the shifted
+                // messages.
+                val cursor = sinceNumber.coerceAtMost(count.toLong())
+                if (count == 0 || cursor >= count) {
+                    return@withInbox RemoteFetch(emptyList(), cursor)
                 }
-                val start = maxOf((sinceNumber + 1).toInt(), count - limit + 1, 1)
+                val start = maxOf((cursor + 1).toInt(), count - limit + 1, 1)
                 val messages = inbox.getMessages(start, count)
                 val mapped = messages.map { it.toHeaderMessage() }
                 RemoteFetch(mapped, count.toLong())

@@ -75,7 +75,7 @@ class CalDavClient @Inject constructor() {
         username: String,
         password: String
     ): List<DiscoveredCalendar> = withContext(Dispatchers.IO) {
-        val base = normalize(baseUrl)
+        val base = normalizeBaseUrl(baseUrl)
         val auth = Credentials.basic(username, password)
 
         // Fallbacks may probe URLs that legitimately 404/405, but a bad
@@ -355,20 +355,42 @@ class CalDavClient @Inject constructor() {
 
     /* ---------- URL helpers ---------- */
 
-    private fun normalize(url: String): String {
-        val trimmed = url.trim()
-        return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
-    }
-
     /** Resolves a Multistatus href (absolute URL or server-absolute path) against [base]. */
     internal fun resolve(base: String, href: String): String =
         runCatching { URI(base).resolve(href).toString() }.getOrDefault(href)
 
     companion object {
+        /**
+         * Why [url] is not an acceptable CalDAV base URL, or null when it is.
+         *
+         * Every CalDAV request attaches HTTP Basic credentials, so a plaintext
+         * `http://` base URL would put the account password on the wire;
+         * scheme-less input is fine (it is upgraded to https). Callers validate
+         * user input with this before a source is saved, so a bad URL is
+         * reported at the point of entry instead of throwing inside the sync
+         * worker on every pass.
+         */
+        fun validationError(url: String): String? {
+            val trimmed = url.trim()
+            return when {
+                trimmed.isEmpty() -> "Enter the CalDAV server URL"
+                trimmed.startsWith("http://", ignoreCase = true) ->
+                    "CalDAV requires an https:// URL: HTTP Basic credentials are sent with every request"
+                else -> null
+            }
+        }
+
+        /**
+         * [url] without surrounding whitespace, with `https://` prefixed when
+         * the user omitted a scheme. Throws [IllegalArgumentException] carrying
+         * the [validationError] reason for anything unacceptable.
+         */
+        fun normalizeBaseUrl(url: String): String {
+            val trimmed = url.trim()
+            validationError(trimmed)?.let { throw IllegalArgumentException(it) }
+            return if (trimmed.startsWith("https://", ignoreCase = true)) trimmed else "https://$trimmed"
+        }
+
         private const val NS_DAV = "DAV:"
         private const val NS_CALDAV = "urn:ietf:params:xml:ns:caldav"
         private const val NS_APPLE = "http://apple.com/ns/ical/"

@@ -45,8 +45,6 @@ class NotificationHelper @Inject constructor(
         /** Intent extras shared with [NotificationActionReceiver] and MainActivity. */
         const val EXTRA_MESSAGE_ID = "com.threemail.android.notifications.extra.MESSAGE_ID"
         const val EXTRA_NOTIFICATION_ID = "com.threemail.android.notifications.extra.NOTIFICATION_ID"
-        const val EXTRA_REPLY_MESSAGE_ID = "com.threemail.android.notifications.extra.REPLY_MESSAGE_ID"
-        const val EXTRA_REPLY_TEXT = "com.threemail.android.notifications.extra.REPLY_TEXT"
         const val REMOTE_INPUT_REPLY = "com.threemail.android.notifications.remote_input.REPLY"
 
         /** Group key that ties the per-message notifications under one summary. */

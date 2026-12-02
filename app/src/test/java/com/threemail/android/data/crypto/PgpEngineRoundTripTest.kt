@@ -4,8 +4,16 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags
+import org.bouncycastle.openpgp.PGPEncryptedDataGenerator
+import org.bouncycastle.openpgp.PGPLiteralData
+import org.bouncycastle.openpgp.PGPLiteralDataGenerator
+import org.bouncycastle.openpgp.operator.jcajce.JcePGPDataEncryptorBuilder
+import org.bouncycastle.openpgp.operator.jcajce.JcePublicKeyKeyEncryptionMethodGenerator
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
 
 /**
  * Round-trip coverage for the Bouncy Castle OpenPGP pipeline in [PgpEngine].
@@ -191,5 +199,53 @@ class PgpEngineRoundTripTest {
         val digest = MessageDigest.getInstance("SHA-1")
             .digest("joe.doe".toByteArray(Charsets.UTF_8))
         assertEquals("iy9q119eutrkn8s1mk4r39qejnbu3n5q", ZBase32.encode(digest))
+    }
+
+    /**
+     * A legacy (pre-MDC) sender seals the payload in an unprotected
+     * symmetrically-encrypted packet. Decrypting it silently would hand
+     * unauthenticated plaintext to the viewer, so the engine must refuse it
+     * instead - the fail-closed rule added to
+     * [PgpEngine.decryptAndVerify].
+     */
+    @Test
+    fun unprotected_cipher_is_rejected_instead_of_decrypted() {
+        PgpEngine.ensureProvider()
+        val ring = PgpEngine.generateSecretKeyRing("alice@example.org", passphrase)
+        val encryptionKey = PgpEngine.encryptionKeyOf(ring)!!
+        val plaintext = "legacy client payload".toByteArray(Charsets.UTF_8)
+
+        val inner = ByteArrayOutputStream()
+        PGPLiteralDataGenerator().open(
+            inner,
+            PGPLiteralData.BINARY,
+            "message.txt",
+            plaintext.size.toLong(),
+            java.util.Date()
+        ).use { it.write(plaintext) }
+
+        val generator = PGPEncryptedDataGenerator(
+            JcePGPDataEncryptorBuilder(SymmetricKeyAlgorithmTags.AES_256)
+                .setWithIntegrityPacket(false)
+                .setSecureRandom(SecureRandom())
+                .setProvider("BC")
+        )
+        generator.addMethod(
+            JcePublicKeyKeyEncryptionMethodGenerator(encryptionKey).setProvider("BC")
+        )
+        val wire = ByteArrayOutputStream()
+        generator.open(wire, inner.size().toLong()).use { it.write(inner.toByteArray()) }
+
+        val failure = runCatching {
+            PgpEngine.decryptAndVerify(ring, passphrase, wire.toByteArray())
+        }.exceptionOrNull()
+        assertTrue(
+            "unprotected cipher must be rejected, got: $failure",
+            failure is IllegalStateException
+        )
+        assertTrue(
+            "rejection must name the missing MDC, got: ${failure?.message}",
+            failure?.message?.contains("integrity protected") == true
+        )
     }
 }

@@ -99,6 +99,15 @@ class CalendarSourceRepository @Inject constructor(
         username: String,
         password: String
     ): List<CalendarSource> {
+        // Discovered hrefs are resolved against the validated base URL, but a
+        // server can still answer with a plaintext href. Reject the whole batch
+        // before persisting anything, so no source that can never sync (and
+        // would only fail later, once per pass) is ever stored.
+        calendars.forEach { calendar ->
+            CalDavClient.validationError(calendar.url)?.let { reason ->
+                throw IllegalArgumentException("${calendar.displayName}: $reason")
+            }
+        }
         val (windowStart, windowEnd) = defaultWindow()
         return calendars.map { calendar ->
             val id = sourceDao.insert(
@@ -137,17 +146,31 @@ class CalendarSourceRepository @Inject constructor(
         source: CalendarSource,
         windowStartMs: Long,
         windowEndMs: Long
-    ): Result<Unit> = runCatching {
-        when (source.type) {
-            CalendarSourceType.ICS -> {
-                val body = icsClient.fetch(source.url)
-                cacheParsedEvents(source.id, body, windowStartMs, windowEndMs)
+    ): Result<Unit> {
+        // Rows saved by an older build (or an imported database) can still
+        // carry a plaintext http:// CalDAV URL. Report that clearly on the
+        // source row instead of letting the URL check throw once per pass.
+        if (source.type == CalendarSourceType.CALDAV) {
+            CalDavClient.validationError(source.url)?.let { reason ->
+                return failSource(source, "Not synced: $reason")
             }
-            CalendarSourceType.CALDAV -> syncCalDav(source, windowStartMs, windowEndMs)
         }
-        sourceDao.markSynced(source.id, System.currentTimeMillis())
-    }.onFailure { e ->
-        runCatching { sourceDao.markSyncError(source.id, e.message ?: "Sync failed") }
+        return runCatching {
+            when (source.type) {
+                CalendarSourceType.ICS -> {
+                    val body = icsClient.fetch(source.url)
+                    cacheParsedEvents(source.id, body, windowStartMs, windowEndMs)
+                }
+                CalendarSourceType.CALDAV -> syncCalDav(source, windowStartMs, windowEndMs)
+            }
+            sourceDao.markSynced(source.id, System.currentTimeMillis())
+        }.onFailure { e -> failSource(source, e.message ?: "Sync failed") }
+    }
+
+    /** Records [message] as the source's sync error and returns it as a failure. */
+    private suspend fun failSource(source: CalendarSource, message: String): Result<Unit> {
+        runCatching { sourceDao.markSyncError(source.id, message) }
+        return Result.failure(IllegalArgumentException(message))
     }
 
     /**

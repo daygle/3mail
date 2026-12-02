@@ -431,7 +431,8 @@ private fun repairMessageIndices(db: SupportSQLiteDatabase) {
     // In the unlikely case a future schema re-runs this migration
     // after a corrective prior attempt already created the right
     // index in the wrong shape, drop it too before re-creating so
-    // the column-ordering invariant is enforced exactly once.    db.execSQL("DROP INDEX IF EXISTS index_messages_folderId_accountId_messageId")
+    // the column-ordering invariant is enforced exactly once.
+    db.execSQL("DROP INDEX IF EXISTS index_messages_folderId_accountId_messageId")
     db.execSQL(
         "CREATE UNIQUE INDEX IF NOT EXISTS " +
                 "index_messages_folderId_accountId_messageId " +
