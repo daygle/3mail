@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+        Kotlin is pinned to 2.4.21 on purpose: CodeQL's bundled java-kotlin
+        extractor supports Kotlin versions below 2.4.30, so 2.5.0 fails the
+        CodeQL job with "Kotlin version 2.5.0 is too recent". The pin is
+        documented in gradle/libs.versions.toml as well; suppress only the
+        "newer version available" notice for the Kotlin plugin itself so the
+        remaining NewerVersionAvailable warnings stay visible.
+    -->
+    <issue id="NewerVersionAvailable">
+        <ignore regexp="org\.jetbrains\.kotlin\.(android|plugin\.compose)" />
+    </issue>
+</lint>
