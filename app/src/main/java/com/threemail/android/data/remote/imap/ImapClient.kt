@@ -438,21 +438,6 @@ class ImapClient(
             }
         }
 
-    suspend fun fetchMessages(folderServerId: String, limit: Int = 50): Result<List<MailMessage>> =
-        try {
-            withFolder(folderServerId, Folder.READ_ONLY) { folder ->
-                val count = folder.messageCount
-                if (count == 0) return@withFolder emptyList()
-                val start = maxOf(1, count - limit + 1)
-                val messages = folder.getMessages(start, count)
-                messages.map { it.toHeaderMessage(folder) }
-            }.let { Result.success(it) }
-        } catch (e: RecoverableAuthException) {
-            throw e
-        } catch (e: MessagingException) {
-            Result.failure(e)
-        }
-
     /**
      * Incrementally fetches messages with UID greater than [sinceUid]. Returns the
      * new messages plus the highest UID observed so callers can persist a cursor.

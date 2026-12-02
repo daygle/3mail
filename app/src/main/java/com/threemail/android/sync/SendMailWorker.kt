@@ -91,6 +91,10 @@ class SendMailWorker(
                 // Needs interactive re-auth we can't perform from a worker; leave
                 // it queued and let a later foreground re-auth unblock it.
                 "Authentication required"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // A cancelled worker must stop immediately: treating it as a
+                // send failure would burn a retry attempt for this message.
+                throw e
             } catch (e: Exception) {
                 e.message ?: "Send failed"
             }

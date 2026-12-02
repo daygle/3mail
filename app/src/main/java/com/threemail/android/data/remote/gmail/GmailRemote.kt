@@ -36,9 +36,27 @@ class GmailRemote(
     private val apiClient: GmailApiClient
 ) : MailRemote {
 
-    private companion object {
-        const val USER = "me"
-        val METADATA_HEADERS = listOf("Subject", "From", "To", "Cc", "Date", "Message-ID")
+    companion object {
+        private const val USER = "me"
+        private val METADATA_HEADERS = listOf("Subject", "From", "To", "Cc", "Date", "Message-ID")
+
+        /**
+         * The label mutation behind [move]. Gmail has no archive label, so an
+         * ARCHIVE/ALL_MAIL target means "remove the source label" (INBOX) and
+         * nothing else - adding a label id there is rejected by the API, which
+         * is what previously left archiving falling back to trash(). Extracted
+         * so the archive-vs-trash wire shape is unit-testable without a live
+         * Gmail service.
+         */
+        internal fun moveRequest(from: MailFolder, to: MailFolder): ModifyMessageRequest =
+            ModifyMessageRequest().apply {
+                if (to.type == FolderType.ARCHIVE || to.type == FolderType.ALL_MAIL) {
+                    removeLabelIds = listOf(from.serverId)
+                } else {
+                    addLabelIds = listOf(to.serverId)
+                    removeLabelIds = listOf(from.serverId)
+                }
+            }
     }
 
     private fun service(): Gmail = apiClient.buildService(account)
@@ -190,11 +208,7 @@ class GmailRemote(
 
     override suspend fun move(from: MailFolder, message: MailMessage, to: MailFolder): Result<Unit> =
         gmail { svc ->
-            val req = ModifyMessageRequest().apply {
-                addLabelIds = listOf(to.serverId)
-                removeLabelIds = listOf(from.serverId)
-            }
-            svc.users().messages().modify(USER, message.remoteId, req).execute()
+            svc.users().messages().modify(USER, message.remoteId, moveRequest(from, to)).execute()
         }.map { }
 
     override suspend fun downloadAttachment(

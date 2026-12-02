@@ -76,8 +76,16 @@ interface CalendarEventDao {
     @Query("DELETE FROM calendar_events WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("DELETE FROM calendar_events WHERE accountId = :accountId AND endEpochMs < :cutoffMs")
-    suspend fun deleteOlderThan(accountId: Long, cutoffMs: Long)
+    /**
+     * Prunes a single calendar's finished rows. Scoped by [calendarId] on
+     * purpose: the sync refreshes one calendar at a time, so an account-wide
+     * delete would drop every other calendar's history on each pass.
+     */
+    @Query(
+        "DELETE FROM calendar_events " +
+            "WHERE accountId = :accountId AND calendarId = :calendarId AND endEpochMs < :cutoffMs"
+    )
+    suspend fun deleteOlderThan(accountId: Long, calendarId: String, cutoffMs: Long)
 
     /** ICS refreshes replace a source's cache wholesale rather than upserting. */
     @Query("DELETE FROM calendar_events WHERE sourceId = :sourceId")

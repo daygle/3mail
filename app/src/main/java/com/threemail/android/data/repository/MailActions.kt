@@ -46,9 +46,37 @@ class MailActions @Inject constructor(
         val folders = mailRepository.getFoldersOnce(message.accountId)
         val source = folders.firstOrNull { it.id == message.folderId }
         val archive = folders.firstOrNull { it.type == FolderType.ARCHIVE || it.type == FolderType.ALL_MAIL }
-            ?: return delete(message)
-        mailRepository.moveMessageToFolder(message.id, archive.id)
-        return remote(message, source) { remote, folder -> remote.move(folder, message, archive) }
+        if (archive != null) {
+            mailRepository.moveMessageToFolder(message.id, archive.id)
+            return remote(message, source) { remote, folder -> remote.move(folder, message, archive) }
+        }
+        // Gmail has no archive label: archiving means *removing* the source
+        // label (INBOX). Falling through to delete() would move the message
+        // to Trash, so route it through a label-less ARCHIVE target and drop
+        // the local row instead.
+        val gmailArchive = gmailArchiveTarget(message.accountId)
+        if (gmailArchive != null) {
+            mailRepository.deleteMessageLocal(message.id)
+            return remote(message, source) { remote, folder -> remote.move(folder, message, gmailArchive) }
+        }
+        return delete(message)
+    }
+
+    /**
+     * The synthetic target for a Gmail archive - Gmail has no archive folder,
+     * so `GmailRemote.move` treats an ARCHIVE target as "remove the source
+     * label only". Null for every other account type, which keeps the
+     * existing delete fallback for accounts with no server archive folder.
+     */
+    private suspend fun gmailArchiveTarget(accountId: Long): MailFolder? {
+        val account = accountRepository.getAccountById(accountId) ?: return null
+        if (account.accountType != AccountType.GMAIL) return null
+        return MailFolder(
+            accountId = account.id,
+            serverId = "",
+            name = "Archive",
+            type = FolderType.ARCHIVE
+        )
     }
 
     /**
@@ -66,16 +94,32 @@ class MailActions @Inject constructor(
         val folders = mailRepository.getFoldersOnce(message.accountId)
         val source = folders.firstOrNull { it.id == message.folderId }
         val archive = folders.firstOrNull { it.type == FolderType.ARCHIVE || it.type == FolderType.ALL_MAIL }
+            ?: gmailArchiveTarget(message.accountId)
         if (source == null || archive == null) {
             deleteWithUndo(message)
             return
         }
-        mailRepository.moveMessageToFolder(message.id, archive.id)
+        val movedLocally = folders.any { it.id == archive.id }
+        if (movedLocally) {
+            mailRepository.moveMessageToFolder(message.id, archive.id)
+        } else {
+            // Gmail archive has no local folder row: drop the row so the
+            // message leaves the Inbox. Undo re-inserts the snapshot, which
+            // matches the server, since the discarded commit left INBOX on
+            // the server.
+            mailRepository.deleteMessageLocal(message.id)
+        }
         val account = accountRepository.getAccountById(message.accountId)
         undoController.enqueue(
             kind = UndoKind.ARCHIVE,
             commit = { account?.let { mailRemoteFactory.create(it).move(source, message, archive) } },
-            revert = { mailRepository.restoreMessageToFolder(message.id, source.id, message.uid) }
+            revert = {
+                if (movedLocally) {
+                    mailRepository.restoreMessageToFolder(message.id, source.id, message.uid)
+                } else {
+                    mailRepository.saveMessages(listOf(message))
+                }
+            }
         )
     }
 

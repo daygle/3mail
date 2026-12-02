@@ -15,8 +15,7 @@ import javax.inject.Singleton
  * Chooses the right [MailRemote] for an account: the native Gmail REST API for
  * Gmail accounts, IMAP/SMTP for everything else. Call sites depend on this factory
  * and never branch on account type themselves.
- */
-/**
+ *
  * `open` so unit tests in `AddAccountViewModelTest` can subclass it with a
  * stubbed [MailRemote] without pulling in mockito. Production subclasses
  * are not expected - Hilt always wires this concrete class.

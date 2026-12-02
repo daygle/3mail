@@ -15,7 +15,11 @@ object PgpText {
      */
     fun extractArmored(text: String): String {
         val start = text.indexOf(MESSAGE_HEADER)
-        val end = text.indexOf(MESSAGE_FOOTER)
+        // Look for the footer AFTER the header: a quoted reply can carry an
+        // earlier (unrelated) END marker, which otherwise leaves `end < start`
+        // and hands the whole quoted text - markers and quoting included - to
+        // the decryptor.
+        val end = text.indexOf(MESSAGE_FOOTER, start.coerceAtLeast(0))
         return if (start >= 0 && end > start) text.substring(start, end + MESSAGE_FOOTER.length) else text
     }
 }

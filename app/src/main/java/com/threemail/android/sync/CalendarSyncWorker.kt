@@ -70,13 +70,22 @@ class CalendarSyncWorker(
                 }
 
             Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // CancellationException extends Exception: reporting it as a retry
+            // would reschedule deliberately cancelled work.
+            throw e
         } catch (e: Exception) {
             Result.retry()
         }
     }
 
     companion object {
-        /** Keep ~6 months behind the cursor so navigation can show last-month overflow cheaply. */
+        /**
+         * Keep ~1 month behind today: the month grid pages one month back, so
+         * that slightly-prior window is warmed; 6 months of history would be
+         * fetched for nothing (and the README comment that claimed it was
+         * wrong).
+         */
         private const val DAYS_BACK = 30L
         /** ~12 weeks of forward visibility to cover a typical quarter without over-fetching. */
         private const val DAYS_FORWARD = 84L

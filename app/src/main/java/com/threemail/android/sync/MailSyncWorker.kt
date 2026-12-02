@@ -182,6 +182,10 @@ class MailSyncWorker(
             }
 
             Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // CancellationException extends Exception: reporting it as a retry
+            // would reschedule deliberately cancelled work.
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "MailSyncWorker failed", e)
             Result.retry()

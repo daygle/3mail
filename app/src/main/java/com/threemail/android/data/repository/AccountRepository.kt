@@ -334,12 +334,6 @@ open class AccountRepository @Inject constructor(
         emptyMap()
     }
 
-    /**
-     * JSON shape: `{"user@example.com": "<base64 keydata>"}` - both sides
-     * are stored verbatim so the importer can decode them without a regex
-     * hunt. We deliberately do NOT parse the keys into PGPPublicKey objects
-     * here; that work belongs to the importer, not the entity layer.
-     */
     /** JSON array of strings, e.g. IMAP folder serverIds: `["INBOX.Important","Work"]`. */
     private fun serializeStringList(values: List<String>): String {
         val json = JSONArray()
@@ -356,6 +350,12 @@ open class AccountRepository @Inject constructor(
         emptyList()
     }
 
+    /**
+     * JSON shape: `{"user@example.com": "<base64 keydata>"}` - both sides
+     * are stored verbatim so the importer can decode them without a regex
+     * hunt. We deliberately do NOT parse the keys into PGPPublicKey objects
+     * here; that work belongs to the importer, not the entity layer.
+     */
     private fun serializePeerKeysJson(keys: Map<String, String>): String {
         val obj = JSONObject()
         keys.forEach { (email, keydata) -> obj.put(email.lowercase(), keydata) }

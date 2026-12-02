@@ -26,6 +26,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -53,9 +55,11 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var settingsRepository: SettingsRepository
 
     private val deepLinkMessageId = MutableStateFlow<Long?>(null)
-    private val replyMessageId = MutableStateFlow<Long?>(null)
     private val biometricUnlocked = MutableStateFlow(false)
     private val biometricUnavailable = MutableStateFlow(false)
+    // Written when DataStore's first emission lands and read from the lifecycle
+    // callbacks, so it is a plain field; the composition gates on `lockNeeded`
+    // (derived from the loaded settings) instead of this value.
     private var biometricLockEnabled = false
     private var biometricPromptShowing = false
     private var needsReauthentication = false
@@ -70,7 +74,6 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         maybeRequestNotificationPermission()
         deepLinkMessageId.value = extractMessageId(intent)
-        replyMessageId.value = extractReplyMessageId(intent)
 
         setContent {
             val themeViewModel: ThemeViewModel = hiltViewModel()
@@ -79,13 +82,30 @@ class MainActivity : FragmentActivity() {
             val unlocked by biometricUnlocked.collectAsState()
             val authenticationUnavailable by biometricUnavailable.collectAsState()
 
-            LaunchedEffect(appSettings.biometricLockEnabled) {
+            // DataStore is asynchronous, so for the first frames we do not yet
+            // know whether the mailbox must stay locked. Render a blank surface
+            // (not the mail) until the first emission: treating the default
+            // "not locked" value as authoritative exposed inbox rows - and ran
+            // the inbox ViewModels - for a frame before authentication.
+            val settingsLoaded = remember { mutableStateOf(false) }
+            LaunchedEffect(appSettings) { settingsLoaded.value = true }
+            // Derived straight from the loaded settings (not from the separate
+            // flow) so no recomposition can ever see `loaded && not locked`
+            // for an account that is locked.
+            val lockNeeded = settingsLoaded.value && appSettings.biometricLockEnabled
+
+            // Only trust the preference AFTER DataStore's first emission.
+            // Turning the lock on must also drop any "unlocked" flag left over
+            // from the pre-load default or from an earlier settings state.
+            LaunchedEffect(settingsLoaded.value, appSettings.biometricLockEnabled) {
+                if (!settingsLoaded.value) return@LaunchedEffect
                 biometricLockEnabled = appSettings.biometricLockEnabled
-                if (!biometricLockEnabled) {
+                if (!appSettings.biometricLockEnabled) {
                     biometricUnavailable.value = false
                     biometricUnlocked.value = true
-                } else if (!unlocked && !biometricPromptShowing) {
-                    authenticateBiometrically()
+                } else {
+                    biometricUnlocked.value = false
+                    if (!biometricPromptShowing) authenticateBiometrically()
                 }
             }
 
@@ -97,20 +117,17 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    if (!biometricLockEnabled || unlocked) {
+                    if (!settingsLoaded.value) {
+                        // Lock preference not loaded yet: show nothing rather
+                        // than a frame of the mailbox.
+                    } else if (!lockNeeded || unlocked) {
                         val navController = rememberNavController()
                         ThreeMailNavHost(navController = navController)
                         val pendingMessageId by deepLinkMessageId.collectAsState()
-                        val pendingReplyId by replyMessageId.collectAsState()
                         LaunchedEffect(pendingMessageId) {
                             val id = pendingMessageId ?: return@LaunchedEffect
                             navController.navigate(Screen.MessageDetail.createRoute(id))
                             deepLinkMessageId.value = null
-                        }
-                        LaunchedEffect(pendingReplyId) {
-                            val id = pendingReplyId ?: return@LaunchedEffect
-                            navController.navigate(Screen.Compose.createRoute("reply", id))
-                            replyMessageId.value = null
                         }
                     } else {
                         BiometricLockScreen(
@@ -132,7 +149,6 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         deepLinkMessageId.value = extractMessageId(intent)
-        replyMessageId.value = extractReplyMessageId(intent)
     }
 
     override fun onResume() {
@@ -202,9 +218,6 @@ class MainActivity : FragmentActivity() {
 
     private fun extractMessageId(intent: Intent?): Long? =
         intent?.getLongExtra(NotificationHelper.EXTRA_MESSAGE_ID, -1L)?.takeIf { it > 0L }
-
-    private fun extractReplyMessageId(intent: Intent?): Long? =
-        intent?.getLongExtra(NotificationHelper.EXTRA_REPLY_MESSAGE_ID, -1L)?.takeIf { it > 0L }
 
     private fun maybeRequestNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return

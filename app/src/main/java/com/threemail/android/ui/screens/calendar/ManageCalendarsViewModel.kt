@@ -132,6 +132,14 @@ class ManageCalendarsViewModel @Inject constructor(
             _snackbar.value = SnackbarMessage.InvalidUrl
             return
         }
+        // Validate at the point of entry. A plaintext http:// base URL can never
+        // work (every CalDAV request carries HTTP Basic credentials), so reject
+        // it here with the reason instead of letting the URL check throw inside
+        // the connect/sync path - and never persist an unusable source.
+        CalDavClient.validationError(url)?.let { reason ->
+            _snackbar.value = SnackbarMessage.SubscribeFailed(reason)
+            return
+        }
         _calDavDiscovery.value = CalDavDiscovery.Discovering
         viewModelScope.launch {
             runCatching { calendarSourceRepository.discoverCalDav(url, username, password) }
