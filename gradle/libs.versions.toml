@@ -26,6 +26,10 @@ credentials = "1.6.0"
 googleid = "1.2.1"
 splashscreen = "1.2.0"
 robolectric = "4.18.1"
+# Robolectric's android-all framework jar for the SDK 37 (compileSdk) tests.
+# The build id must match what Robolectric 4.18.1 maps sdk=37 to; see the
+# longer explanation in app/build.gradle.kts before changing it.
+robolectricAndroidAll = "17-robolectric-16653203-i7"
 biometric = "1.4.0"
 androidxTestCore = "1.7.0"
 ksp = "2.3.14"
@@ -116,6 +120,7 @@ org-bouncycastle-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on",
 androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "splashscreen" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+robolectric-android-all = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAll" }
 # ApplicationProvider for the Robolectric JVM tests (FolderDaoTest,
 # AddAccountViewModelTest). Robolectric does not put androidx.test:core on the
 # compile classpath, so it must be declared explicitly.

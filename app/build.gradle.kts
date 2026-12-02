@@ -89,7 +89,8 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-        languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+        // One step behind the compiler (2.4.21): 2.2 is deprecated there.
+        languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_3)
         freeCompilerArgs.add("-Xannotation-default-target=param-property")
     }
 }
@@ -243,7 +244,7 @@ val robolectricAndroidAll: Configuration by configurations.creating {
 }
 
 dependencies {
-    robolectricAndroidAll("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
+    robolectricAndroidAll(libs.robolectric.android.all)
 }
 
 val robolectricJarsDir = layout.buildDirectory.dir("robolectric-jars")
