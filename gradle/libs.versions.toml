@@ -32,7 +32,7 @@ robolectric = "4.18.1"
 robolectricAndroidAll = "17-robolectric-16653203-i7"
 biometric = "1.4.0"
 androidxTestCore = "1.7.0"
-ksp = "2.3.15"
+ksp = "2.3.14"
 # Bouncy Castle for the in-app OpenKeychain-equivalent OpenPGP path.
 # bcprov-jdk18on holds the JCE provider; bcpg-jdk18on holds the OpenPGP
 # packet code (PgpPublicKey, PgpEncryptedDataGenerator, PgpSignatureGenerator,
