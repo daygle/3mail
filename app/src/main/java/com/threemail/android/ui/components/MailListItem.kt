@@ -35,6 +35,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -196,21 +197,32 @@ fun MailListItem(
 }
 
 // Building a formatter resolves locale data, and a list row previously built up
-// to three of them per recomposition. Sharing one set avoids that. Unlike
-// SimpleDateFormat, DateTimeFormatter is immutable and thread-safe, so the
-// instances can be reused regardless of which thread renders a row.
-private val TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
-private val WEEKDAY_FORMAT = DateTimeFormatter.ofPattern("EEE", Locale.getDefault())
-private val MONTH_DAY_FORMAT = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+// to three of them per recomposition. Sharing one set per locale avoids that.
+// The set cannot be built once at class load: the app keeps running when the
+// user changes the system locale, and a formatter keeps the locale it was built
+// with (lint's ConstantLocale flags exactly that). Unlike SimpleDateFormat,
+// DateTimeFormatter is immutable and thread-safe, so instances can be reused
+// regardless of which thread renders a row.
+private class DateFormats(locale: Locale) {
+    val time: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", locale)
+    val weekday: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", locale)
+    val monthDay: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", locale)
+}
+
+private val DATE_FORMATS = ConcurrentHashMap<Locale, DateFormats>()
+
+private fun dateFormats(locale: Locale = Locale.getDefault()): DateFormats =
+    DATE_FORMATS.getOrPut(locale) { DateFormats(locale) }
 private const val ONE_DAY_MS = 24L * 60 * 60 * 1000
 private const val ONE_WEEK_MS = 7L * ONE_DAY_MS
 
 private fun formatDate(timestamp: Long): String {
     val diff = System.currentTimeMillis() - timestamp
     val dateTime = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
+    val formats = dateFormats()
     return when {
-        diff < ONE_DAY_MS -> TIME_FORMAT.format(dateTime)
-        diff < ONE_WEEK_MS -> WEEKDAY_FORMAT.format(dateTime)
-        else -> MONTH_DAY_FORMAT.format(dateTime)
+        diff < ONE_DAY_MS -> formats.time.format(dateTime)
+        diff < ONE_WEEK_MS -> formats.weekday.format(dateTime)
+        else -> formats.monthDay.format(dateTime)
     }
 }
