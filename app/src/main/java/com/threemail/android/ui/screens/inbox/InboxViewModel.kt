@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.threemail.android.data.remote.MailRemoteFactory
+import com.threemail.android.data.remote.fetchBacklog
 import com.threemail.android.data.remote.gmail.RecoverableAuthException
 import com.threemail.android.data.repository.AccountRepository
 import com.threemail.android.data.repository.MailActions
@@ -323,7 +324,7 @@ class InboxViewModel @Inject constructor(
         // messages newer than it - returning nothing and leaving the folder
         // looking permanently empty even though the server still has its mail.
         val cursor = syncCursorFor(folder)
-        val fetch = remote.fetchMessages(folder, cursor, limit = 100).getOrThrow()
+        val fetch = remote.fetchBacklog(folder, cursor).getOrThrow()
         if (fetch.messages.isNotEmpty()) {
             mailRepository.saveMessages(fetch.messages.map { it.copy(folderId = folder.id) })
         }
@@ -356,7 +357,7 @@ class InboxViewModel @Inject constructor(
             val inbox = folders.firstOrNull { it.type == FolderType.INBOX } ?: continue
             try {
                 val remote = mailRemoteFactory.create(account)
-                val fetch = remote.fetchMessages(inbox, syncCursorFor(inbox), limit = 100).getOrThrow()
+                val fetch = remote.fetchBacklog(inbox, syncCursorFor(inbox)).getOrThrow()
                 if (fetch.messages.isNotEmpty()) {
                     mailRepository.saveMessages(fetch.messages.map { it.copy(folderId = inbox.id) })
                 }

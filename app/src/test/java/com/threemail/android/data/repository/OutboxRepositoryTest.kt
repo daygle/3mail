@@ -5,8 +5,6 @@ import com.threemail.android.data.local.entity.OutboxMessageEntity
 import com.threemail.android.data.remote.OutgoingMessage
 import com.threemail.android.domain.model.Attachment
 import com.threemail.android.domain.model.EmailAddress
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,8 +30,6 @@ class OutboxRepositoryTest {
         }
 
         override suspend fun getAll(): List<OutboxMessageEntity> = stored.sortedBy { it.createdAt }
-
-        override fun observeCount(): Flow<Int> = flowOf(stored.size)
 
         override suspend fun deleteById(id: Long) {
             stored.removeAll { it.id == id }

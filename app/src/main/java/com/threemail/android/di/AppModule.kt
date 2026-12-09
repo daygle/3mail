@@ -13,6 +13,8 @@ import com.threemail.android.data.local.dao.FolderDao
 import com.threemail.android.data.local.dao.MessageDao
 import com.threemail.android.data.local.dao.MessageFlagDao
 import com.threemail.android.data.local.dao.OutboxDao
+import com.threemail.android.data.security.CredentialStore
+import com.threemail.android.data.security.SecretStore
 import com.threemail.android.notifications.BadgeNotifier
 import com.threemail.android.notifications.SystemBadgeNotifier
 import dagger.Binds
@@ -34,6 +36,11 @@ abstract class AppBindingsModule {
     @Binds
     @Singleton
     abstract fun bindBadgeNotifier(impl: SystemBadgeNotifier): BadgeNotifier
+
+    /** CalDAV (and other non-account) secrets live in the Keystore-backed store. */
+    @Binds
+    @Singleton
+    abstract fun bindSecretStore(impl: CredentialStore): SecretStore
 }
 
 @Module

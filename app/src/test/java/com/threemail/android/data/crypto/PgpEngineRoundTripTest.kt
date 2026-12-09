@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags
 import org.bouncycastle.openpgp.PGPEncryptedDataGenerator
+import org.bouncycastle.openpgp.PGPEncryptedDataList
 import org.bouncycastle.openpgp.PGPLiteralData
 import org.bouncycastle.openpgp.PGPLiteralDataGenerator
 import org.bouncycastle.openpgp.operator.jcajce.JcePGPDataEncryptorBuilder
@@ -50,6 +51,50 @@ class PgpEngineRoundTripTest {
             "master and encryption keys must differ",
             ring.publicKey.keyID != encryptionKey.keyID
         )
+    }
+
+    @Test
+    fun rewrap_moves_the_ring_to_the_new_passphrase() {
+        val ring = PgpEngine.generateSecretKeyRing("alice@example.org", passphrase)
+        val newPassphrase = "fresh-random-passphrase".toCharArray()
+
+        val rewrapped = PgpEngine.rewrap(ring, passphrase, newPassphrase)
+
+        assertTrue(PgpEngine.canUnlock(rewrapped, newPassphrase))
+        assertTrue("old passphrase must no longer unlock", !PgpEngine.canUnlock(rewrapped, passphrase))
+        assertEquals("same key, only re-wrapped", PgpEngine.fingerprintOf(ring), PgpEngine.fingerprintOf(rewrapped))
+        // The re-wrapped ring still decrypts with the new passphrase.
+        val plaintext = "after rewrap".toByteArray(Charsets.UTF_8)
+        val cipher = PgpEngine.signAndEncrypt(rewrapped, newPassphrase, plaintext, emptyList())
+        assertArrayEquals(plaintext, PgpEngine.decryptAndVerify(rewrapped, newPassphrase, cipher, emptyList()).plain)
+    }
+
+    @Test
+    fun bcc_recipient_is_hidden_but_can_decrypt() {
+        val sender = PgpEngine.generateSecretKeyRing("alice@example.org", passphrase)
+        val visible = PgpEngine.generateSecretKeyRing("bob@example.org", passphrase)
+        val hidden = PgpEngine.generateSecretKeyRing("carol@example.org", passphrase)
+        val visibleKey = PgpEngine.encryptionKeyOf(PgpEngine.publicKeyRingOf(visible))!!
+        val hiddenKey = PgpEngine.encryptionKeyOf(PgpEngine.publicKeyRingOf(hidden))!!
+        val plaintext = "for bob, and quietly for carol".toByteArray(Charsets.UTF_8)
+
+        val cipher = PgpEngine.signAndEncrypt(sender, passphrase, plaintext, listOf(visibleKey), listOf(hiddenKey))
+
+        val entries = org.bouncycastle.openpgp.PGPObjectFactory(
+            org.bouncycastle.openpgp.PGPUtil.getDecoderStream(cipher.inputStream()),
+            org.bouncycastle.openpgp.operator.jcajce.JcaKeyFingerprintCalculator()
+        ).let { factory -> generateSequence { factory.nextObject() } }
+            .filterIsInstance<PGPEncryptedDataList>().first()
+            .filterIsInstance<org.bouncycastle.openpgp.PGPPublicKeyEncryptedData>()
+            .map { it.keyIdentifier }
+        assertEquals("self + visible + one anonymous entry", 3, entries.size)
+        assertEquals(1, entries.count { it.isWildcard })
+        assertTrue(
+            "the Bcc recipient's key id must not appear on the wire",
+            entries.none { !it.isWildcard && it.keyId == hiddenKey.keyID }
+        )
+        assertArrayEquals(plaintext, PgpEngine.decryptAndVerify(visible, passphrase, cipher).plain)
+        assertArrayEquals(plaintext, PgpEngine.decryptAndVerify(hidden, passphrase, cipher).plain)
     }
 
     @Test

@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import com.threemail.android.data.local.entity.OutboxMessageEntity
-import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface OutboxDao {
@@ -15,9 +14,6 @@ interface OutboxDao {
     /** Oldest first, so the queue drains in the order messages were composed. */
     @Query("SELECT * FROM outbox_messages ORDER BY createdAt ASC")
     suspend fun getAll(): List<OutboxMessageEntity>
-
-    @Query("SELECT COUNT(*) FROM outbox_messages")
-    fun observeCount(): Flow<Int>
 
     @Query("DELETE FROM outbox_messages WHERE id = :id")
     suspend fun deleteById(id: Long)

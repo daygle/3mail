@@ -70,11 +70,12 @@ class MailPgpOutbound @Inject constructor(
         val unparseable: Set<String>
     )
 
-    /** RFC 8180 `Autocrypt:` header value for the active account; see
+    /** RFC 8180 `Autocrypt:` header value for [accountId]; see
      *  [OpenPgpController.autocryptHeaderValue]. Delegated here so
      *  [com.threemail.android.sync.SendMailWorker] doesn't need a second
      *  crypto dependency wired through [com.threemail.android.sync.ThreeMailWorkerFactory]. */
-    suspend fun autocryptHeaderValue(): String? = openPgpController.autocryptHeaderValue()
+    suspend fun autocryptHeaderValue(accountId: Long): String? =
+        openPgpController.autocryptHeaderValue(accountId)
 
     /**
      * Resolve recipient public-key data for [accountId].
@@ -153,23 +154,25 @@ class MailPgpOutbound @Inject constructor(
     /**
      * Compose the outbound encrypted envelope. The function is total -
      * every error path produces a [Result] with the failure cause
-     * preserved. The outcome envelope may be null on a total crypto
-     * failure (controller returned Error/Unavailable), but the
+     * preserved. The outcome envelope is null on a crypto failure or when
+     * any recipient is unresolvable/unparseable (strict mode), but the
      * [CompositionOutcome.unresolvable] set is still populated so the
      * caller can route the user to a "couldn't find B's key" notice.
      */
     suspend fun compose(
         accountId: Long,
         plaintext: ByteArray,
-        recipients: List<String>
+        recipients: List<String>,
+        hiddenRecipients: List<String> = emptyList()
     ): Result<CompositionOutcome> = withContext(Dispatchers.IO) {
         val cacheSnapshot = accountRepository.loadAutocryptPeerKeys(accountId)
         // Reuse the snapshot: re-loading the peer-key map inside
         // resolveKeys made every encrypted send issue the same Room read twice.
-        val resolved = resolveKeys(accountId, cacheSnapshot, recipients)
+        val allRecipients = recipients + hiddenRecipients
+        val resolved = resolveKeys(accountId, cacheSnapshot, allRecipients)
         val resolvedFromCache = resolved.keys intersect cacheSnapshot.keys
         val resolvedViaWkd = resolved.keys - cacheSnapshot.keys
-        val unresolvable = recipients.map { it.lowercase() }.toSet() - resolved.keys
+        val unresolvable = allRecipients.map { it.lowercase() }.toSet() - resolved.keys
 
         // Parse every resolved keydata up-front, exactly once per entry.
         // Entries that fail BC decode flow into `unparseable` so the
@@ -178,23 +181,28 @@ class MailPgpOutbound @Inject constructor(
         // degradation).
         val parsedByEmail: Map<String, PGPPublicKey?> =
             resolved.mapValues { (_, keyData) -> keyDataToEncryptionKey(keyData) }
-        val parsedKeys: List<PGPPublicKey> = parsedByEmail.values.filterNotNull()
+        // Bcc addresses get anonymous (wildcard key id) entries so the To/Cc
+        // recipients cannot read the Bcc list off the encrypted packet
+        // headers. An address that is also a visible recipient stays visible.
+        val visible = recipients.map { it.lowercase() }.toSet()
+        val hidden = hiddenRecipients.map { it.lowercase() }.toSet() - visible
+        val parsedKeys: List<PGPPublicKey> =
+            parsedByEmail.filterKeys { it !in hidden }.values.filterNotNull()
+        val hiddenKeys: List<PGPPublicKey> =
+            parsedByEmail.filterKeys { it in hidden }.values.filterNotNull()
         val unparseable = parsedByEmail.filterValues { it == null }.keys.toSet()
 
-        val pgp = openPgpController.signAndEncrypt(plaintext, parsedKeys)
-        val envelopeBytes: ByteArray? = when (pgp) {
-            is PgpResult.Success -> PgpMimeBuilder.buildEnvelope(pgp.data)
-            is PgpResult.Error -> {
-                Log.w(TAG, "signAndEncrypt error: ${pgp.message}")
-                null
-            }
-            is PgpResult.NeedUserInteraction -> {
-                Log.w(TAG, "signAndEncrypt needs user interaction - not routed")
-                null
-            }
-            PgpResult.Unavailable -> {
-                Log.w(TAG, "PGP unavailable in current runtime")
-                null
+        // Strict mode only sends ciphertext when every recipient resolved, so
+        // skip the (comparatively expensive) sign+encrypt when it can't be used.
+        val envelopeBytes: ByteArray? = if (unresolvable.isNotEmpty() || unparseable.isNotEmpty()) {
+            null
+        } else {
+            when (val pgp = openPgpController.signAndEncrypt(accountId, plaintext, parsedKeys, hiddenKeys)) {
+                is PgpResult.Success -> PgpMimeBuilder.buildEnvelope(pgp.data)
+                is PgpResult.Error -> {
+                    Log.w(TAG, "signAndEncrypt error: ${pgp.message}")
+                    null
+                }
             }
         }
         Result.success(

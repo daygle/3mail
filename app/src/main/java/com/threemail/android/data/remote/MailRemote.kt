@@ -155,4 +155,45 @@ interface MailRemote {
      */
     suspend fun folderSeparator(): Result<Char> =
         Result.failure(UnsupportedOperationException("This account type has no folder separator"))
+
+    /**
+     * Permanently delete every message in [folder] (used by "Empty trash").
+     * Returns how many were removed. Default fails: POP3 has no folders.
+     */
+    suspend fun emptyFolder(folder: MailFolder): Result<Int> =
+        Result.failure(UnsupportedOperationException("This account type does not support emptying a folder"))
+}
+
+/**
+ * [MailRemote.fetchMessages], following an incremental fetch page by page.
+ *
+ * An incremental fetch (cursor > 0) returns the OLDEST [pageSize] messages
+ * after the cursor, so a backlog larger than one page needs several calls;
+ * this keeps going while pages come back full and the cursor advances, up to
+ * [maxPages]. The initial fetch (cursor 0) is a single page: the newest
+ * [pageSize] messages are the synced window. If a later page fails, what was
+ * already fetched is returned with its matching cursor, so it is not lost and
+ * the next sync resumes from there.
+ */
+suspend fun MailRemote.fetchBacklog(
+    folder: MailFolder,
+    sinceCursor: Long,
+    pageSize: Int = 100,
+    maxPages: Int = 10
+): Result<RemoteFetch> {
+    val first = fetchMessages(folder, sinceCursor, pageSize).getOrElse { return Result.failure(it) }
+    if (sinceCursor <= 0) return Result.success(first)
+    val messages = first.messages.toMutableList()
+    var cursor = first.nextCursor
+    var lastPage = first
+    var previousCursor = sinceCursor
+    var pages = 1
+    while (pages < maxPages && lastPage.messages.size >= pageSize && cursor > previousCursor) {
+        lastPage = fetchMessages(folder, cursor, pageSize).getOrNull() ?: break
+        messages += lastPage.messages
+        previousCursor = cursor
+        cursor = lastPage.nextCursor
+        pages++
+    }
+    return Result.success(RemoteFetch(messages, cursor))
 }

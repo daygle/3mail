@@ -85,7 +85,6 @@ class GmailArchiveTest {
             accountRepository = accountRepository,
             mailRepository = mailRepository,
             mailRemoteFactory = recordingRemoteFactory(remote),
-            imapClientFactory = ImapClientFactory(GoogleAuthHelper(context)),
             undoController = undoController
         )
         seedFixtures()

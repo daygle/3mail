@@ -33,7 +33,7 @@ class ThreeMailApplication : Application(), Configuration.Provider {
      * Custom factory that owns the (worker class) -> (deps) dispatch for
      * every [androidx.work.CoroutineWorker] in the app. Hilt's own
      * [androidx.hilt.work.HiltWorkerFactory] is unusable on this project's
-     * toolchain (KSP 2.3.10 + androidx.hilt 1.4.0), so we wire workers
+     * toolchain (KSP2 + androidx.hilt 1.4.0), so we wire workers
      * by hand. See [ThreeMailWorkerFactory] for the long version.
      */
     @Inject

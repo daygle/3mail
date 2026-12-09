@@ -52,7 +52,7 @@ import javax.inject.Singleton
 @Singleton
 open class CredentialStore @Inject constructor(
     @ApplicationContext private val context: Context
-) {
+) : SecretStore {
     companion object {
         private const val TAG = "CredentialStore"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -222,4 +222,16 @@ open class CredentialStore @Inject constructor(
 
     /** Remove the OUTGOING (SMTP) password for [email]. */
     open fun deleteOutgoingPassword(email: String) = dropEntry(outgoingKey(email))
+
+    // Named secrets: their own `secret:` namespace, and the full pref key is the
+    // AAD, so a ciphertext cannot be swapped with an account password or with
+    // another named secret.
+    private fun secretKey(name: String) = "secret:$name"
+
+    override fun saveSecret(name: String, value: String?) =
+        save(secretKey(name), secretKey(name), value)
+
+    override fun getSecret(name: String): String? = get(secretKey(name), secretKey(name))
+
+    override fun deleteSecret(name: String) = dropEntry(secretKey(name))
 }

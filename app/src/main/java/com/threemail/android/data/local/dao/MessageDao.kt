@@ -13,9 +13,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MessageDao {
 
-    @Query("SELECT * FROM messages WHERE folderId = :folderId ORDER BY date DESC")
-    fun getByFolder(folderId: Long): Flow<List<MessageEntity>>
-
     /**
      * Reactive, unbounded feed of a single folder, newest first. Room re-emits
      * on any insert / delete / flag flip touching the folder, so the inbox
@@ -101,9 +98,6 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE accountId = :accountId AND messageId = :messageId LIMIT 1")
     suspend fun getAnyByMessageId(accountId: Long, messageId: String): MessageEntity?
 
-    @Query("SELECT * FROM messages WHERE accountId = :accountId AND threadId = :threadId ORDER BY date DESC")
-    fun getByThread(accountId: Long, threadId: String): Flow<List<MessageEntity>>
-
     @Query(
         "SELECT messages.* FROM messages " +
             "JOIN messages_fts ON messages.id = messages_fts.rowid " +
@@ -123,9 +117,6 @@ interface MessageDao {
 
     @Query("UPDATE messages SET isRead = :isRead WHERE id = :id")
     suspend fun updateReadStatus(id: Long, isRead: Boolean)
-
-    @Query("UPDATE messages SET isStarred = :isStarred WHERE id = :id")
-    suspend fun updateStarred(id: Long, isStarred: Boolean)
 
     @Query("UPDATE messages SET bodyHtml = :bodyHtml, bodyPlain = :bodyPlain, bodyPreview = :bodyPreview, attachmentsJson = :attachmentsJson WHERE id = :id")
     suspend fun updateBody(id: Long, bodyHtml: String?, bodyPlain: String?, bodyPreview: String, attachmentsJson: String)
@@ -151,17 +142,8 @@ interface MessageDao {
     @Query("UPDATE messages SET folderId = :folderId, uid = :uid WHERE id = :id")
     suspend fun restoreFolder(id: Long, folderId: Long, uid: Long)
 
-    @Query("UPDATE messages SET isRead = 1 WHERE folderId = :folderId")
-    suspend fun markAllReadInFolder(folderId: Long)
-
-    @Query("SELECT MAX(uid) FROM messages WHERE folderId = :folderId")
-    suspend fun getMaxUid(folderId: Long): Long?
-
     @Query("SELECT COUNT(*) FROM messages WHERE folderId = :folderId")
     suspend fun countByFolder(folderId: Long): Int
-
-    @Query("SELECT * FROM messages WHERE accountId = :accountId AND threadId = :threadId ORDER BY date ASC")
-    suspend fun getThreadOnce(accountId: Long, threadId: String): List<MessageEntity>
 
     @Delete
     suspend fun delete(message: MessageEntity)
@@ -185,9 +167,6 @@ interface MessageDao {
      */
     @Query("SELECT id, uid FROM messages WHERE folderId = :folderId AND uid > 0")
     suspend fun getUidRows(folderId: Long): List<MessageUidRow>
-
-    @Query("SELECT COUNT(*) FROM messages WHERE folderId = :folderId AND isRead = 0")
-    fun getUnreadCount(folderId: Long): Flow<Int>
 
     /**
      * Aggregate unread count across the inbox folders of every account.

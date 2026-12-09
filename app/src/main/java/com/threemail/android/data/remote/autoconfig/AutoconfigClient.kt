@@ -1,6 +1,7 @@
 package com.threemail.android.data.remote.autoconfig
 
 import com.threemail.android.domain.model.Security
+import com.threemail.android.util.readAtMost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Document
@@ -72,7 +73,7 @@ class AutoconfigClient @Inject constructor() {
         conn.setRequestProperty("User-Agent", "3mail/1.0 (+autoconfig)")
         return runCatching {
             if (conn.responseCode in 200..299) {
-                conn.inputStream?.use { it.readBytes().toString(Charsets.UTF_8) }
+                conn.inputStream?.use { it.readAtMost(MAX_BODY_BYTES) }?.toString(Charsets.UTF_8)
             } else {
                 null
             }
@@ -149,3 +150,6 @@ class AutoconfigClient @Inject constructor() {
         else -> Security.NONE
     }
 }
+
+/** Real autoconfig documents are a few KB; anything bigger is refused. */
+private const val MAX_BODY_BYTES = 256 * 1024

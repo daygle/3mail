@@ -138,18 +138,25 @@ class SendMailWorker(
         // can reply encrypted without a WKD round-trip. Folded to keep
         // the base64 keydata within SMTP line limits. Null (key material
         // unavailable) just skips the header.
-        val autocryptHeader = runCatching { mailPgpOutbound.autocryptHeaderValue() }.getOrNull()
+        val autocryptHeader = mailPgpOutbound.autocryptHeaderValue(account.id)
         if (autocryptHeader != null) {
             plaintextMime.setHeader("Autocrypt", MimeUtility.fold(AUTOCRYPT_FOLD_OFFSET, autocryptHeader))
         }
+        // Full wire form for the plaintext path: SMTP drops the Bcc header on
+        // the way out, and Gmail's raw send reads it to find the Bcc recipients.
         val plaintextBytes = ByteArrayOutputStream().also { plaintextMime.writeTo(it) }.toByteArray()
+        // The encrypted payload is what every recipient decrypts and reads, so
+        // it must never carry the Bcc list (it would reveal the blind copies).
+        val encryptablePlaintext = ByteArrayOutputStream()
+            .also { plaintextMime.writeTo(it, BCC_HEADER) }
+            .toByteArray()
 
-        val recipients = buildList {
-            entry.message.to.forEach { add(it.address) }
-            entry.message.cc.forEach { add(it.address) }
-            entry.message.bcc.forEach { add(it.address) }
-        }
-        val outcome = mailPgpOutbound.compose(account.id, plaintextBytes, recipients).getOrElse {
+        val recipients = (entry.message.to + entry.message.cc).map { it.address }
+        // Bcc keys are added as hidden recipients so To/Cc can't learn them.
+        val hiddenRecipients = entry.message.bcc.map { it.address }
+        val outcome = mailPgpOutbound.compose(
+            account.id, encryptablePlaintext, recipients, hiddenRecipients
+        ).getOrElse {
             return kotlin.Result.failure(it)
         }
         val envelopeBytes = outcome.envelopeBytes
@@ -162,17 +169,14 @@ class SendMailWorker(
         val allResolved = outcome.unresolvable.isEmpty() && outcome.unparseable.isEmpty()
         val remote = mailRemoteFactory.create(account)
         return if (envelopeBytes != null && allResolved) {
-                // Strict-mode encrypted path.
-                val outerMime = buildOuterEncryptedMime(plaintextMime, envelopeBytes)
-                val outerBytes = ByteArrayOutputStream().also { outerMime.writeTo(it) }.toByteArray()
-                val result = remote.sendRaw(outerBytes)
-                // JavaMail `MimeMessage.getMessageID()` returns `String` but
-                // tends to be null on freshly composed MimeMessages; the
-                // `?.` chain plus `orEmpty()` keeps the receiver typed as
-                // non-nullable String for the isNotBlank check below.
-                val outgoingMessageId = plaintextMime.messageID
-                    ?.trim()?.removePrefix("<")?.removeSuffix(">").orEmpty()
-                if (result.isSuccess && outgoingMessageId.isNotBlank()) {
+            // Strict-mode encrypted path.
+            val outerMime = buildOuterEncryptedMime(plaintextMime, envelopeBytes)
+            val outerBytes = ByteArrayOutputStream().also { outerMime.writeTo(it) }.toByteArray()
+            val result = remote.sendRaw(outerBytes)
+            // writeTo() above ran saveChanges(), so the Message-ID is set.
+            val outgoingMessageId = plaintextMime.messageID
+                ?.trim()?.removePrefix("<")?.removeSuffix(">").orEmpty()
+            if (result.isSuccess && outgoingMessageId.isNotBlank()) {
                 runCatching {
                     messageFlagDao.insertOrIgnore(
                         MessageFlagEntity(
@@ -260,5 +264,6 @@ class SendMailWorker(
         const val MAX_ATTEMPTS = 10
         /** Chars already used on the header line: "Autocrypt: ".length. */
         const val AUTOCRYPT_FOLD_OFFSET = 11
+        val BCC_HEADER = arrayOf("Bcc")
     }
 }

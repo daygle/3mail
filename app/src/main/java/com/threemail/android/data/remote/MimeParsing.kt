@@ -7,15 +7,64 @@ import javax.mail.Header
 import javax.mail.Multipart
 import javax.mail.Part
 import javax.mail.internet.InternetAddress
+import javax.mail.internet.MimePart
+import com.threemail.android.util.readAtMost
 
 /**
- * Provider-agnostic MIME part walking shared by the POP3 transport (and
- * available to any future transport). Mirrors the private helpers inside
- * [com.threemail.android.data.remote.imap.ImapClient]; kept as a standalone
- * object so IMAP's proven implementation stays untouched while POP3 reuses the
- * same recursive extraction logic.
+ * Provider-agnostic MIME part walking shared by the IMAP and POP3 transports
+ * (Gmail's REST payload has its own walker in GmailRemote).
  */
 object MimeParsing {
+
+    /**
+     * Body text, attachment metadata and resolved inline images of [message].
+     * `cid:` references in the HTML are replaced by `data:` URIs of the
+     * matching inline image parts (see [CidImages]), so embedded images such
+     * as signature logos render without any network access.
+     */
+    fun extractBody(message: Part): MessageBody {
+        val html = StringBuilder()
+        val plain = StringBuilder()
+        val attachments = mutableListOf<Attachment>()
+        extractParts(message, html, plain, attachments)
+        val htmlText = html.toString().takeIf { it.isNotBlank() }
+        return MessageBody(
+            html = htmlText?.let { CidImages.inline(it, inlineImages(message, htmlText)) },
+            plain = plain.toString().takeIf { it.isNotBlank() },
+            attachments = attachments
+        )
+    }
+
+    /**
+     * Data URIs for the image parts with a Content-ID that [html] actually
+     * references, within [CidImages]'s size budget.
+     */
+    private fun inlineImages(root: Part, html: String): Map<String, String> {
+        val referenced = CidImages.referencedIds(html)
+        if (referenced.isEmpty()) return emptyMap()
+        val budget = CidImages.Budget()
+        val result = mutableMapOf<String, String>()
+        fun walk(part: Part) {
+            try {
+                if (part.isMimeType("multipart/*")) {
+                    val multipart = part.content as? Multipart ?: return
+                    for (i in 0 until multipart.count) walk(multipart.getBodyPart(i))
+                    return
+                }
+                if (!part.isMimeType("image/*")) return
+                val id = (part as? MimePart)?.contentID?.let(CidImages::normalizeId) ?: return
+                if (id !in referenced || id in result) return
+                val bytes = part.inputStream.use { it.readAtMost(CidImages.MAX_IMAGE_BYTES) } ?: return
+                val uri = CidImages.dataUri(part.contentType ?: return, bytes) ?: return
+                if (!budget.take(bytes.size)) return
+                result[id] = uri
+            } catch (_: Exception) {
+                // An unreadable image part just stays unresolved.
+            }
+        }
+        walk(root)
+        return result
+    }
 
     /** Recursively walks [part], appending HTML/plain text and collecting attachment metadata. */
     fun extractParts(

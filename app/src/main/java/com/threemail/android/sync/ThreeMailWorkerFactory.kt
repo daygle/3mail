@@ -34,7 +34,7 @@ import javax.inject.Provider
  * `@HiltWorker` class at KSP time and emits a multibinding entry that
  * `HiltWorkerFactory.createWorker()` later looks up.
  *
- * This project pins KSP 2.3.10 and the latest published
+ * This project uses KSP2 (version in libs.versions.toml) and the latest published
  * `androidx.hilt:hilt-work` artifact is 1.4.0. The compiler shipped
  * in 1.4.0 was built against the KSP1 API and silently skips
  * generating both the `*_AssistedFactory` classes and the

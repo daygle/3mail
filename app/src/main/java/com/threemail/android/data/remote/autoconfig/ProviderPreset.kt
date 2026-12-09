@@ -122,10 +122,4 @@ object MailProviders {
         val d = domain.lowercase()
         return ALL.firstOrNull { d in it.domains }
     }
-
-    /** Preset matching the domain of [email], or null when unknown / malformed. */
-    fun forEmail(email: String): ProviderPreset? {
-        val domain = email.substringAfter('@', "").takeIf { it.isNotBlank() } ?: return null
-        return forDomain(domain)
-    }
 }

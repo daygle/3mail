@@ -17,8 +17,10 @@ import androidx.room.PrimaryKey
  *
  * `type` is the storage form of
  * [com.threemail.android.domain.model.CalendarSourceType] ("ICS"/"CALDAV").
- * `password` never leaves the data layer: the domain model deliberately
- * omits it, and only the CalDAV client reads it back.
+ * `password` is legacy: CalDAV passwords now live encrypted in the
+ * Keystore-backed `SecretStore`, and any value still found here (written by
+ * an older build) is moved there and cleared on the next sync. The column is
+ * kept only so no schema migration is needed.
  *
  * Events fetched for a source land in `calendar_events` with `sourceId`
  * set (and `accountId` NULL); the FK there cascades so deleting a source

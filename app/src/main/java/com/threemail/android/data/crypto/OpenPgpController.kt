@@ -2,14 +2,16 @@ package com.threemail.android.data.crypto
 
 import android.content.Context
 import android.util.Log
-import androidx.annotation.VisibleForTesting
 import com.threemail.android.data.repository.AccountRepository
-import com.threemail.android.data.security.CredentialStore
+import com.threemail.android.data.security.SecretStore
+import com.threemail.android.domain.model.Account
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
 import java.io.File
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.security.SecureRandom
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.bouncycastle.openpgp.PGPPublicKey
 import org.bouncycastle.openpgp.PGPSecretKeyRing
 import org.bouncycastle.openpgp.PGPUtil
@@ -24,13 +26,7 @@ import javax.inject.Singleton
  */
 enum class SignatureStatus { NONE, VALID, UNVERIFIED, KEY_MISSING, INVALID }
 
-/**
- * Result of an OpenPGP operation. Shape preserved from the prior
- * OpenKeychain-brokered controller so the live call sites in
- * [com.threemail.android.ui.screens.compose.ComposeViewModel] and
- * [com.threemail.android.ui.screens.message.MessageDetailViewModel] keep
- * compiling against exactly the same surface.
- */
+/** Result of an OpenPGP operation run by [OpenPgpController]. */
 sealed interface PgpResult {
     data class Success(
         val data: ByteArray,
@@ -38,11 +34,7 @@ sealed interface PgpResult {
         val signerUserId: String? = null
     ) : PgpResult
 
-    data class NeedUserInteraction(val pendingIntent: android.app.PendingIntent) : PgpResult
     data class Error(val message: String) : PgpResult
-
-    /** Cryptography is unavailable in the current runtime (provider missing, etc.). */
-    data object Unavailable : PgpResult
 }
 
 /**
@@ -58,14 +50,18 @@ sealed interface PgpResult {
  *
  *  - **Key material.** Each account gets an Ed25519 (sign) + X25519
  *    (encrypt) keyring generated lazily on first use and stored as two
- *    armour-wrapped files in the app's private files dir. The wrap
- *    passphrase is recorded in [CredentialStore] (Android
- *    Keystore-encrypted prefs) so the at-rest keyring file never pairs
- *    with a plaintext passphrase on disk.
- *  - **Account resolution.** A single-shot cache over
- *    [AccountRepository.getAccountsOnce] resolves the active account once
- *    per controller lifetime (the app rotates accounts via process
- *    restart).
+ *    armoured files in the app's private files dir. The secret ring is
+ *    S2K-wrapped with a random per-account passphrase that is itself stored
+ *    encrypted under an Android Keystore key ([SecretStore]), so a copy of
+ *    the `pgp/` dir alone (it is also excluded from backups and from the
+ *    FileProvider paths) does not expose the secret key. Rings written by
+ *    older builds under the fixed [LEGACY_PASSPHRASE] are re-wrapped on
+ *    first use.
+ *  - **Account binding.** Every operation takes the account it acts for:
+ *    the sending account signs/encrypts, the receiving account decrypts.
+ *    (An earlier version pinned the first account for the process
+ *    lifetime, which signed mail from a second account with the first
+ *    account's key.)
  *  - **Autocrypt advertisement.** [autocryptHeaderValue] renders the
  *    account's public key as an RFC 8180 `Autocrypt:` header value so
  *    outbound mail advertises the key peers need to reply encrypted
@@ -78,61 +74,69 @@ sealed interface PgpResult {
 class OpenPgpController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val accountRepository: AccountRepository,
-    private val credentialStore: CredentialStore
+    private val secretStore: SecretStore
 ) {
 
-    /** True unconditionally now that we run our own crypto. Kept as a stub
-     *  for backward compatibility with the prior brokered shape. */
-    fun isKeychainInstalled(): Boolean = true
+    /** An account's own secret ring plus the passphrase that unlocks it. */
+    private class OwnKey(val ring: PGPSecretKeyRing, val passphrase: CharArray)
 
     /**
-     * Sign the [plain] bytes with the active account's master key, then
-     * encrypt the signed stream to the account's own encryption subkey plus
-     * every key in [recipientKeys]. Returns the ASCII-armoured cipher in
+     * Sign the [plain] bytes with [accountId]'s master key, then encrypt the
+     * signed stream to the account's own encryption subkey plus every key in
+     * [recipientKeys]. Returns the ASCII-armoured cipher in
      * [PgpResult.Success.data].
      */
     suspend fun signAndEncrypt(
+        accountId: Long,
         plain: ByteArray,
-        recipientKeys: List<PGPPublicKey>
+        recipientKeys: List<PGPPublicKey>,
+        hiddenRecipientKeys: List<PGPPublicKey> = emptyList()
     ): PgpResult = runCatching {
-        val account = activeAccount()
-        val secretRing = ensureSecretKeyRing(account.id, account.email)
-        signAndEncryptWithKey(secretRing, plain, recipientKeys)
+        val account = requireAccount(accountId)
+        val own = ensureSecretKeyRing(account.id, account.email)
+        PgpResult.Success(
+            PgpEngine.signAndEncrypt(own.ring, own.passphrase, plain, recipientKeys, hiddenRecipientKeys)
+        )
     }.getOrElse { e ->
         Log.e(TAG, "signAndEncrypt failed", e)
         PgpResult.Error(e.exceptionMessage())
     }
 
     /**
-     * Decrypt an armoured PGP MESSAGE with the active account's keys and
-     * verify any embedded signature. Multi-recipient aware - the engine
-     * walks the wire body's encrypted-data list until an entry we hold a
-     * key for is found. The account's Autocrypt peer-key cache rides
-     * along so peer-signed mail verifies against the signer's cached key
-     * instead of reporting "key missing".
+     * Decrypt an armoured PGP MESSAGE with [accountId]'s keys (the account
+     * that received it) and verify any embedded signature. Multi-recipient
+     * aware - the engine walks the wire body's encrypted-data list until an
+     * entry we hold a key for is found. The account's Autocrypt peer-key
+     * cache rides along so peer-signed mail verifies against the signer's
+     * cached key instead of reporting "key missing".
      */
-    suspend fun decryptAndVerify(cipher: ByteArray): PgpResult = runCatching {
-        val account = activeAccount()
-        val secretRing = ensureSecretKeyRing(account.id, account.email)
-        val peerRings = accountRepository.loadAutocryptPeerKeys(account.id)
-            .values
-            .mapNotNull(PgpEngine::parsePublicKeyRing)
-        decryptAndVerifyWithKey(secretRing, cipher, peerRings)
-    }.getOrElse { e ->
-        Log.e(TAG, "decryptAndVerify failed", e)
-        PgpResult.Error(e.exceptionMessage())
-    }
+    suspend fun decryptAndVerify(accountId: Long, cipher: ByteArray): PgpResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val account = requireAccount(accountId)
+                val own = ensureSecretKeyRing(account.id, account.email)
+                val peerRings = accountRepository.loadAutocryptPeerKeys(account.id)
+                    .values
+                    .mapNotNull(PgpEngine::parsePublicKeyRing)
+                val outcome = PgpEngine.decryptAndVerify(
+                    own.ring, own.passphrase, cipher, peerRings
+                )
+                PgpResult.Success(outcome.plain, outcome.signature, outcome.signerUserId)
+            }.getOrElse { e ->
+                Log.e(TAG, "decryptAndVerify failed", e)
+                PgpResult.Error(e.exceptionMessage())
+            }
+        }
 
     /**
-     * RFC 8180 `Autocrypt:` header value advertising the active account's
-     * public key (`addr=`, `prefer-encrypt=mutual`, `keydata=` as raw
-     * base64 of the binary transferable public key). Null when key
-     * material can't be resolved - callers just skip the header.
+     * RFC 8180 `Autocrypt:` header value advertising [accountId]'s public
+     * key (`addr=`, `prefer-encrypt=mutual`, `keydata=` as raw base64 of the
+     * binary transferable public key). Null when key material can't be
+     * resolved - callers just skip the header.
      */
-    suspend fun autocryptHeaderValue(): String? = runCatching {
-        val account = activeAccount()
-        val secretRing = ensureSecretKeyRing(account.id, account.email)
-        val publicRing = PgpEngine.publicKeyRingOf(secretRing)
+    suspend fun autocryptHeaderValue(accountId: Long): String? = runCatching {
+        val account = requireAccount(accountId)
+        val publicRing = PgpEngine.publicKeyRingOf(ensureSecretKeyRing(account.id, account.email).ring)
         val keyData = java.util.Base64.getEncoder().encodeToString(publicRing.encoded)
         "addr=${account.email.lowercase()}; prefer-encrypt=mutual; keydata=$keyData"
     }.getOrElse { e ->
@@ -140,40 +144,12 @@ class OpenPgpController @Inject constructor(
         null
     }
 
-    /** Engine delegate kept test-visible so the round-trip suite can drive
-     *  the cipher path with an in-memory ring (no filesDir, no Keystore). */
-    @VisibleForTesting
-    internal fun signAndEncryptWithKey(
-        secretRing: PGPSecretKeyRing,
-        plain: ByteArray,
-        recipientKeys: List<PGPPublicKey>
-    ): PgpResult {
-        val cipher = PgpEngine.signAndEncrypt(
-            secretRing,
-            WRAPPING_ONLY.toCharArray(),
-            plain,
-            recipientKeys
-        )
-        return PgpResult.Success(cipher)
-    }
-
-    /** Engine delegate; see [signAndEncryptWithKey]. */
-    @VisibleForTesting
-    internal fun decryptAndVerifyWithKey(
-        secretRing: PGPSecretKeyRing,
-        cipher: ByteArray,
-        peerRings: List<org.bouncycastle.openpgp.PGPPublicKeyRing> = emptyList()
-    ): PgpResult {
-        val outcome = PgpEngine.decryptAndVerify(secretRing, WRAPPING_ONLY.toCharArray(), cipher, peerRings)
-        return PgpResult.Success(outcome.plain, outcome.signature, outcome.signerUserId)
-    }
-
     // ── Key management (account-settings UI surface) ──────────────────
 
     /** Formatted fingerprint of the account's own master key (generating
      *  the keyring on first call if the account doesn't have one yet). */
     suspend fun ownKeyFingerprint(accountId: Long, email: String): String? = runCatching {
-        PgpEngine.fingerprintOf(ensureSecretKeyRing(accountId, email))
+        PgpEngine.fingerprintOf(ensureSecretKeyRing(accountId, email).ring)
     }.getOrElse { e ->
         Log.w(TAG, "ownKeyFingerprint unavailable: ${e.message}")
         null
@@ -238,7 +214,7 @@ class OpenPgpController @Inject constructor(
             java.security.MessageDigest.getInstance("SHA-1")
                 .digest(local.toByteArray(Charsets.UTF_8))
         )
-        val ring = ensureSecretKeyRing(accountId, email)
+        val ring = ensureSecretKeyRing(accountId, email).ring
         WkdExport(
             fileName = hash,
             wellKnownPath = "https://$domain/.well-known/openpgpkey/hu/$hash",
@@ -256,63 +232,87 @@ class OpenPgpController @Inject constructor(
      * user-id so exported keys (Autocrypt / WKD upload) identify the
      * mailbox.
      */
-    private fun ensureSecretKeyRing(accountId: Long, email: String): PGPSecretKeyRing {
+    // Synchronized: two concurrent first uses (e.g. two sends) must not both
+    // generate - or both re-wrap - the account's ring.
+    @Synchronized
+    private fun ensureSecretKeyRing(accountId: Long, email: String): OwnKey {
         val dir = File(context.filesDir, PGP_DIR).apply { mkdirs() }
         val sec = File(dir, "$accountId.sec.asc")
         val pub = File(dir, "$accountId.pub.asc")
         if (sec.exists()) {
-            return PGPSecretKeyRing(
+            val ring = PGPSecretKeyRing(
                 PGPUtil.getDecoderStream(ByteArrayInputStream(sec.readBytes())),
                 JcaKeyFingerprintCalculator()
             )
+            secretStore.getSecret(passphraseName(accountId))?.toCharArray()
+                ?.takeIf { PgpEngine.canUnlock(ring, it) }
+                ?.let { return OwnKey(ring, it) }
+            val legacy = LEGACY_PASSPHRASE.toCharArray()
+            check(PgpEngine.canUnlock(ring, legacy)) {
+                "The stored OpenPGP key for this account cannot be unlocked"
+            }
+            // Ring from an older build (or a crash mid-migration): re-wrap it
+            // under a fresh random passphrase.
+            val passphrase = newPassphrase()
+            val rewrapped = PgpEngine.rewrap(ring, legacy, passphrase)
+            // Passphrase first, then the file: if we die in between, the old
+            // file still opens with the legacy passphrase and we retry.
+            secretStore.saveSecret(passphraseName(accountId), String(passphrase))
+            writeAtomically(sec, PgpEngine.armor(rewrapped.encoded))
+            return OwnKey(rewrapped, passphrase)
         }
+        val passphrase = newPassphrase()
         val ring = PgpEngine.generateSecretKeyRing(
             userId = "$email <$email>",
-            passphrase = WRAPPING_ONLY.toCharArray()
+            passphrase = passphrase
         )
-        sec.writeText(PgpEngine.armor(ring.encoded))
-        pub.writeText(PgpEngine.armor(PgpEngine.publicKeyRingOf(ring).encoded))
-        credentialStore.savePassword("$PGP_WRAP_PREFIX$accountId", WRAPPING_ONLY)
-        return ring
+        secretStore.saveSecret(passphraseName(accountId), String(passphrase))
+        writeAtomically(sec, PgpEngine.armor(ring.encoded))
+        writeAtomically(pub, PgpEngine.armor(PgpEngine.publicKeyRingOf(ring).encoded))
+        return OwnKey(ring, passphrase)
+    }
+
+    private fun passphraseName(accountId: Long) = "pgp:$accountId"
+
+    /** 256 random bits, base64url-encoded. */
+    private fun newPassphrase(): CharArray {
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes).toCharArray()
+    }
+
+    /** Write via a temp file + rename so a crash never leaves a truncated ring. */
+    private fun writeAtomically(target: File, text: String) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.delete()
+            check(tmp.renameTo(target)) { "Could not write ${target.name}" }
+        }
     }
 
     /**
-     * Single-shot cache for the active account. Reads that observe the
-     * cached value short-circuit without touching the DB; concurrent
-     * first readers coalesce on the mutex. Acceptable to pin for the
-     * controller's `@Singleton` lifetime because account rotation goes
-     * through a process restart. A cold cache with zero accounts fails
-     * fast (translated to [PgpResult.Error] by the public entry points)
-     * rather than defaulting to id 0, which would bind a fresh keyring
-     * to whatever row the next `addAccount` inserts.
+     * Delete [accountId]'s own keyring files. Called when the account is
+     * removed so its secret key does not outlive it on disk.
      */
-    private val accountCacheMutex = Mutex()
-    @Volatile private var cachedAccount: com.threemail.android.domain.model.Account? = null
-
-    private suspend fun activeAccount(): com.threemail.android.domain.model.Account {
-        cachedAccount?.let { return it }
-        return accountCacheMutex.withLock {
-            cachedAccount ?: run {
-                val all = accountRepository.getAccountsOnce()
-                val resolved = all.firstOrNull { it.isActive }
-                    ?: all.firstOrNull()
-                    ?: error(NO_ACTIVE_ACCOUNT)
-                cachedAccount = resolved
-                resolved
-            }
-        }
+    fun deleteKeyMaterial(accountId: Long) {
+        val dir = File(context.filesDir, PGP_DIR)
+        File(dir, "$accountId.sec.asc").delete()
+        File(dir, "$accountId.pub.asc").delete()
+        secretStore.deleteSecret(passphraseName(accountId))
     }
+
+    private suspend fun requireAccount(accountId: Long): Account =
+        accountRepository.getAccountById(accountId) ?: error("No account with id $accountId")
 
     private fun Throwable.exceptionMessage(): String = message ?: javaClass.simpleName
 
     companion object {
         private const val TAG = "OpenPgpController"
         private const val PGP_DIR = "pgp"
-        private const val PGP_WRAP_PREFIX = "pgp_wrap_"
-        // `internal` so the JVM round-trip test (same module) can share the
-        // exact passphrase bytes the production code uses to wrap / unwrap
-        // the at-rest keyring.
-        internal const val WRAPPING_ONLY = "3mail-pgp-wrap-key-v1"
-        private const val NO_ACTIVE_ACCOUNT = "No active account"
+        /**
+         * The constant S2K passphrase older builds wrapped every ring with.
+         * Only used to open such a ring once, to re-wrap it.
+         */
+        private const val LEGACY_PASSPHRASE = "3mail-pgp-wrap-key-v1"
     }
 }

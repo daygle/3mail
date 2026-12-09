@@ -12,6 +12,7 @@ import org.bouncycastle.openpgp.PGPCompressedData
 import org.bouncycastle.openpgp.PGPCompressedDataGenerator
 import org.bouncycastle.openpgp.PGPEncryptedDataGenerator
 import org.bouncycastle.openpgp.PGPEncryptedDataList
+import org.bouncycastle.openpgp.PGPException
 import org.bouncycastle.openpgp.PGPKeyRingGenerator
 import org.bouncycastle.openpgp.PGPLiteralData
 import org.bouncycastle.openpgp.PGPLiteralDataGenerator
@@ -152,6 +153,29 @@ internal object PgpEngine {
         return ringGen.generateSecretKeyRing()
     }
 
+    /**
+     * A copy of [ring] with every secret key re-wrapped from [oldPassphrase]
+     * to [newPassphrase] (AES-256 S2K, as in [generateSecretKeyRing]).
+     */
+    fun rewrap(ring: PGPSecretKeyRing, oldPassphrase: CharArray, newPassphrase: CharArray): PGPSecretKeyRing {
+        ensureProvider()
+        return PGPSecretKeyRing.copyWithNewPassword(
+            ring,
+            JcePBESecretKeyDecryptorBuilder().setProvider(PROVIDER).build(oldPassphrase),
+            JcePBESecretKeyEncryptorBuilder(SymmetricKeyAlgorithmTags.AES_256)
+                .setProvider(PROVIDER)
+                .build(newPassphrase)
+        )
+    }
+
+    /** True when [passphrase] unlocks [ring]'s primary secret key. */
+    fun canUnlock(ring: PGPSecretKeyRing, passphrase: CharArray): Boolean = runCatching {
+        ensureProvider()
+        ring.secretKey.extractPrivateKey(
+            JcePBESecretKeyDecryptorBuilder().setProvider(PROVIDER).build(passphrase)
+        ) != null
+    }.getOrDefault(false)
+
     /** The public half of [secretRing] as a transferable public keyring. */
     fun publicKeyRingOf(secretRing: PGPSecretKeyRing): PGPPublicKeyRing {
         val out = ByteArrayOutputStream()
@@ -218,12 +242,19 @@ internal object PgpEngine {
      * [recipientKeys] (deduplicated by key id). Returns the ASCII-armoured
      * `PGP MESSAGE`. Throws on any pipeline failure - callers map to
      * [PgpResult.Error].
+     *
+     * [hiddenRecipientKeys] (Bcc) get "anonymous recipient" entries: the
+     * wildcard key id of RFC 9580 section 5.1, as `gpg --hidden-recipient`
+     * writes. Every recipient can see how many hidden entries there are, but
+     * not whose keys they are; a hidden recipient finds its entry by trial
+     * decryption (see [decryptAndVerify]).
      */
     fun signAndEncrypt(
         secretRing: PGPSecretKeyRing,
         passphrase: CharArray,
         plain: ByteArray,
-        recipientKeys: List<PGPPublicKey>
+        recipientKeys: List<PGPPublicKey>,
+        hiddenRecipientKeys: List<PGPPublicKey> = emptyList()
     ): ByteArray {
         ensureProvider()
         val signingSecret = secretRing.secretKey
@@ -269,6 +300,16 @@ internal object PgpEngine {
                 encGen.addMethod(JcePublicKeyKeyEncryptionMethodGenerator(recipient).setProvider(PROVIDER))
             }
         }
+        // A key that is also a visible recipient is already covered above.
+        hiddenRecipientKeys.forEach { recipient ->
+            if (seenKeyIds.add(recipient.keyID)) {
+                encGen.addMethod(
+                    JcePublicKeyKeyEncryptionMethodGenerator(recipient)
+                        .setProvider(PROVIDER)
+                        .setUseWildcardRecipient(true)
+                )
+            }
+        }
 
         val armoredBytes = ByteArrayOutputStream()
         ArmoredOutputStream(armoredBytes).use { armoredOut ->
@@ -311,18 +352,32 @@ internal object PgpEngine {
 
         var matched: PGPPublicKeyEncryptedData? = null
         var clearStream: InputStream? = null
-        for (entry in encryptedDataList) {
-            val publicKeyEntry = entry as? PGPPublicKeyEncryptedData ?: continue
-            val secretKey = secretRing.getSecretKey(publicKeyEntry.keyIdentifier.keyId) ?: continue
+        val entries = encryptedDataList.filterIsInstance<PGPPublicKeyEncryptedData>()
+        // Entries addressed to one of our key ids first; then anonymous
+        // (wildcard, i.e. we were a hidden/Bcc recipient) entries by trial
+        // decryption with each of our secret keys.
+        val attempts = entries.mapNotNull { entry ->
+            secretRing.getSecretKey(entry.keyIdentifier.keyId)?.let { entry to it }
+        } + entries.filter { it.keyIdentifier.isWildcard }.flatMap { entry ->
+            secretRing.secretKeys.asSequence().filter { !it.isPrivateKeyEmpty }.map { entry to it }.toList()
+        }
+        for ((publicKeyEntry, secretKey) in attempts) {
             val privateKey = secretKey.extractPrivateKey(
                 JcePBESecretKeyDecryptorBuilder().setProvider(PROVIDER).build(passphrase)
             )
-            clearStream = publicKeyEntry.getDataStream(
-                JcePublicKeyDataDecryptorFactoryBuilder()
-                    .setProvider(PROVIDER)
-                    .setContentProvider(PROVIDER)
-                    .build(privateKey)
-            )
+            val stream = try {
+                publicKeyEntry.getDataStream(
+                    JcePublicKeyDataDecryptorFactoryBuilder()
+                        .setProvider(PROVIDER)
+                        .setContentProvider(PROVIDER)
+                        .build(privateKey)
+                )
+            } catch (e: PGPException) {
+                // A wrong key on a wildcard entry just fails; try the next one.
+                if (publicKeyEntry.keyIdentifier.isWildcard) continue
+                throw e
+            }
+            clearStream = stream
             matched = publicKeyEntry
             break
         }

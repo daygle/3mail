@@ -59,8 +59,9 @@ class UndoController @Inject constructor() {
         _pending.value = entry
         commitJob = scope.launch {
             delay(WINDOW_MS)
-            if (_pending.value?.token == entry.token) {
-                _pending.value = null
+            // compareAndSet, not check-then-set: undo()/flush() on another thread
+            // could claim the entry in between, running both commit and revert.
+            if (_pending.compareAndSet(entry, null)) {
                 runCatching { entry.commit() }
             }
         }
@@ -69,16 +70,16 @@ class UndoController @Inject constructor() {
     /** User tapped Undo: cancel the pending server op and revert the local change. */
     fun undo() {
         val entry = _pending.value ?: return
+        if (!_pending.compareAndSet(entry, null)) return
         commitJob?.cancel()
-        _pending.value = null
         scope.launch { runCatching { entry.revert() } }
     }
 
     /** Commit the current pending immediately (e.g. before enqueuing the next one). */
     fun flush() {
         val entry = _pending.value ?: return
+        if (!_pending.compareAndSet(entry, null)) return
         commitJob?.cancel()
-        _pending.value = null
         scope.launch { runCatching { entry.commit() } }
     }
 

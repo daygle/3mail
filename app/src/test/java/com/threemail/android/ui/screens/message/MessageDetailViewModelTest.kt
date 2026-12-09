@@ -22,6 +22,7 @@ import com.threemail.android.data.remote.gmail.GmailApiClient
 import com.threemail.android.data.remote.gmail.GoogleAuthHelper
 import com.threemail.android.data.remote.imap.ImapClientFactory
 import com.threemail.android.data.repository.AccountRepository
+import com.threemail.android.data.repository.InMemorySecretStore
 import com.threemail.android.data.repository.MailActions
 import com.threemail.android.data.repository.MailRepository
 import com.threemail.android.data.repository.UndoController
@@ -227,7 +228,6 @@ class MessageDetailViewModelTest {
             accountRepository = accountRepository,
             mailRepository = mailRepository,
             mailRemoteFactory = remoteFactory,
-            imapClientFactory = ImapClientFactory(GoogleAuthHelper(context)),
             undoController = undoController
         )
         // In-memory DataStore backed by a per-test tempfile - the
@@ -248,7 +248,7 @@ class MessageDetailViewModelTest {
             openPgpController = OpenPgpController(
                 context = context,
                 accountRepository = accountRepository,
-                credentialStore = NoopCredentialStore(context)
+                secretStore = InMemorySecretStore()
             ),
             settingsRepository = settingsRepository,
             savedStateHandle = SavedStateHandle(mapOf("messageId" to messageId))

@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -123,20 +122,6 @@ fun ComposeScreen(
 
     LaunchedEffect(state.recoverableAuthIntent) {
         state.recoverableAuthIntent?.let { intent -> recoverableAuthLauncher.launch(intent) }
-    }
-
-    // OpenKeychain passphrase / key-selection prompt for encryption.
-    val pgpActionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            viewModel.onPgpUserActionResult()
-        }
-    }
-    LaunchedEffect(state.pgpUserAction) {
-        state.pgpUserAction?.let { pi ->
-            pgpActionLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-        }
     }
 
     val attachmentPicker = rememberLauncherForActivityResult(
@@ -411,20 +396,18 @@ fun ComposeScreen(
                     },
                     label = { Text(stringResource(R.string.request_read_receipt)) }
                 )
-                if (state.pgpAvailable) {
-                    FilterChip(
-                        selected = state.encrypt,
-                        onClick = { viewModel.toggleEncrypt() },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Lock,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        label = { Text(stringResource(R.string.encrypt)) }
-                    )
-                }
+                FilterChip(
+                    selected = state.encrypt,
+                    onClick = { viewModel.toggleEncrypt() },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    label = { Text(stringResource(R.string.encrypt)) }
+                )
             }
 
             if (state.attachments.isNotEmpty()) {

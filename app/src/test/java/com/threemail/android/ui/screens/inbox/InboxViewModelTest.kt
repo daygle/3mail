@@ -87,7 +87,6 @@ class InboxViewModelTest {
     private lateinit var viewModel: InboxViewModel
     private lateinit var accountRepository: AccountRepository
     private lateinit var fakeFactory: CapturingMailRemoteFactory
-    private lateinit var imapFactory: ImapClientFactory
     private lateinit var undoController: UndoController
 
     private val seededAccountId = 1L
@@ -117,7 +116,6 @@ class InboxViewModelTest {
             .setTransactionExecutor { it.run() }
             .build()
         fakeFactory = CapturingMailRemoteFactory(context)
-        imapFactory = ImapClientFactory(GoogleAuthHelper(context))
         undoController = UndoController()
 
         accountRepository = AccountRepository(
@@ -133,7 +131,6 @@ class InboxViewModelTest {
             accountRepository = accountRepository,
             mailRepository = mailRepository,
             mailRemoteFactory = fakeFactory,
-            imapClientFactory = imapFactory,
             undoController = undoController
         )
 

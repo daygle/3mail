@@ -3,7 +3,6 @@ package com.threemail.android.ui.screens.message
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import android.app.PendingIntent
 import android.content.Context
 import com.threemail.android.data.crypto.OpenPgpController
 import com.threemail.android.data.crypto.PgpResult
@@ -110,11 +109,9 @@ class MessageDetailViewModel @Inject constructor(
         /** True when the body is an inline PGP encrypted block. */
         val isEncrypted: Boolean = false,
         val isDecrypting: Boolean = false,
-        /** Decrypted plaintext once OpenKeychain has decrypted the body. */
+        /** Decrypted plaintext once the account's key has decrypted the body. */
         val decryptedBody: String? = null,
         val signatureStatus: SignatureStatus? = null,
-        /** Set when OpenKeychain needs the user to act (passphrase) before decrypting. */
-        val pgpUserAction: PendingIntent? = null,
         val pgpError: String? = null,
         /**
          * The user's global default for "load remote images in HTML mail". The
@@ -279,7 +276,6 @@ class MessageDetailViewModel @Inject constructor(
                 isDecrypting = false,
                 decryptedBody = null,
                 signatureStatus = null,
-                pgpUserAction = null,
                 pgpError = null,
                 // One-shot "Show images" override is per-message by design -
                 // re-entering a message that has already shown images starts
@@ -446,34 +442,21 @@ class MessageDetailViewModel @Inject constructor(
     fun decrypt() {
         val message = _uiState.value.message ?: return
         val armored = PgpText.extractArmored(pgpText(message))
-        _uiState.update { it.copy(isDecrypting = true, pgpError = null, pgpUserAction = null) }
+        _uiState.update { it.copy(isDecrypting = true, pgpError = null) }
         viewModelScope.launch {
-            when (val result = openPgpController.decryptAndVerify(armored.toByteArray())) {
+            // Decrypt with the key of the account that received the message.
+            when (val result = openPgpController.decryptAndVerify(message.accountId, armored.toByteArray())) {
                 is PgpResult.Success -> _uiState.update { it.copy(
                     isDecrypting = false,
-                    decryptedBody = String(result.data),
+                    decryptedBody = String(result.data, Charsets.UTF_8),
                     signatureStatus = result.signature
-                ) }
-                is PgpResult.NeedUserInteraction -> _uiState.update { it.copy(
-                    isDecrypting = false,
-                    pgpUserAction = result.pendingIntent
                 ) }
                 is PgpResult.Error -> _uiState.update { it.copy(
                     isDecrypting = false,
                     pgpError = result.message
                 ) }
-                PgpResult.Unavailable -> _uiState.update { it.copy(
-                    isDecrypting = false,
-                    pgpError = "Install OpenKeychain to decrypt this message"
-                ) }
             }
         }
-    }
-
-    /** Called after the OpenKeychain passphrase intent returns; retries decryption. */
-    fun onPgpUserActionResult() {
-        _uiState.update { it.copy(pgpUserAction = null) }
-        decrypt()
     }
 
     fun toggleRead() {

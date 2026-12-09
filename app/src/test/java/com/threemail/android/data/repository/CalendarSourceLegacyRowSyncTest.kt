@@ -55,7 +55,8 @@ class CalendarSourceLegacyRowSyncTest {
                 sourceDao = sourceDao,
                 eventDao = FailingCalendarEventDao(),
                 icsClient = IcsCalendarClient(),
-                calDavClient = CalDavClient()
+                calDavClient = CalDavClient(),
+                secretStore = InMemorySecretStore()
             )
             val legacy = CalendarSource(
                 id = 7L,
@@ -99,8 +100,6 @@ class CalendarSourceLegacyRowSyncTest {
 
         override suspend fun setDisplayName(id: Long, displayName: String) = notStubbed()
 
-        override suspend fun setColor(id: Long, color: String?) = notStubbed()
-
         override suspend fun markSynced(id: Long, syncedAt: Long) {
             markSyncedCalls += id
         }
@@ -109,6 +108,8 @@ class CalendarSourceLegacyRowSyncTest {
             lastErrorSourceId = id
             lastError = error
         }
+
+        override suspend fun clearPassword(id: Long) = notStubbed()
 
         override suspend fun delete(id: Long) = notStubbed()
 

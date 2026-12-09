@@ -1,12 +1,17 @@
 package com.threemail.android.data.remote.gmail
 
 import android.util.Base64
+import com.google.api.client.googleapis.batch.json.JsonBatchCallback
 import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException
+import com.google.api.client.googleapis.json.GoogleJsonError
+import com.google.api.client.http.HttpHeaders
 import com.google.api.services.gmail.Gmail
+import com.google.api.services.gmail.model.BatchDeleteMessagesRequest
 import com.google.api.services.gmail.model.Draft
 import com.google.api.services.gmail.model.Label
 import com.google.api.services.gmail.model.MessagePart
 import com.google.api.services.gmail.model.ModifyMessageRequest
+import com.threemail.android.data.remote.CidImages
 import com.threemail.android.data.remote.MailRemote
 import com.threemail.android.data.remote.MessageBody
 import com.threemail.android.data.remote.RemoteCapabilities
@@ -39,6 +44,12 @@ class GmailRemote(
     companion object {
         private const val USER = "me"
         private val METADATA_HEADERS = listOf("Subject", "From", "To", "Cc", "Date", "Message-ID")
+
+        /** Gmail recommends at most 50 calls per batch request. */
+        private const val BATCH_SIZE = 50
+        private const val LIST_PAGE_SIZE = 500L
+        /** Upper bound on ids listed for one incremental fetch. */
+        private const val MAX_INCREMENTAL_REFS = 5_000
 
         /**
          * The label mutation behind [move]. Gmail has no archive label, so an
@@ -95,21 +106,33 @@ class GmailRemote(
 
     override suspend fun fetchMessages(folder: MailFolder, sinceCursor: Long, limit: Int): Result<RemoteFetch> =
         gmail { svc ->
-            val request = svc.users().messages().list(USER)
-                .setLabelIds(listOf(folder.serverId))
-                .setMaxResults(limit.toLong())
-            if (sinceCursor > 0) request.q = "after:${sinceCursor / 1000}"
-            val refs = request.execute().messages ?: emptyList<GmailMessage>()
-
-            val messages = refs.mapNotNull { ref ->
-                runCatching {
-                    val full = svc.users().messages().get(USER, ref.id)
-                        .setFormat("metadata")
-                        .setMetadataHeaders(METADATA_HEADERS)
+            val refs = if (sinceCursor <= 0) {
+                // Initial sync: the newest `limit` messages are the window.
+                svc.users().messages().list(USER)
+                    .setLabelIds(listOf(folder.serverId))
+                    .setMaxResults(limit.toLong())
+                    .execute().messages.orEmpty()
+            } else {
+                // Incremental: list (newest first) everything after the
+                // cursor and keep the OLDEST `limit`. Taking the newest page
+                // and advancing the cursor past it would skip the rest of a
+                // larger backlog forever; this way the next sync continues.
+                val all = mutableListOf<GmailMessage>()
+                var pageToken: String? = null
+                do {
+                    val page = svc.users().messages().list(USER)
+                        .setLabelIds(listOf(folder.serverId))
+                        .setQ("after:${sinceCursor / 1000}")
+                        .setMaxResults(LIST_PAGE_SIZE)
+                        .setPageToken(pageToken)
                         .execute()
-                    toHeaderMessage(full)
-                }.getOrNull()
+                    all += page.messages.orEmpty()
+                    pageToken = page.nextPageToken
+                } while (pageToken != null && all.size < MAX_INCREMENTAL_REFS)
+                all.takeLast(limit)
             }
+            val messages = fetchMetadata(svc, refs.map { it.id })
+                .mapNotNull { runCatching { toHeaderMessage(it) }.getOrNull() }
             val nextCursor = messages.maxOfOrNull { it.date } ?: sinceCursor
             RemoteFetch(messages, nextCursor)
         }
@@ -121,12 +144,8 @@ class GmailRemote(
                 .setMaxResults(limit.toLong())
             request.q = query.trim()
             val refs = request.execute().messages ?: emptyList<GmailMessage>()
-            refs.mapNotNull { ref ->
+            fetchMetadata(svc, refs.map { it.id }).mapNotNull { full ->
                 runCatching {
-                    val full = svc.users().messages().get(USER, ref.id)
-                        .setFormat("metadata")
-                        .setMetadataHeaders(METADATA_HEADERS)
-                        .execute()
                     val preferredFolder = folders.firstOrNull { folder ->
                         full.labelIds?.contains(folder.serverId) == true
                     }
@@ -166,8 +185,11 @@ class GmailRemote(
         val plain = StringBuilder()
         val attachments = mutableListOf<Attachment>()
         full.payload?.let { collect(it, html, plain, attachments) }
+        val htmlText = html.toString().takeIf { it.isNotBlank() }
         MessageBody(
-            html = html.toString().takeIf { it.isNotBlank() },
+            html = htmlText?.let { text ->
+                CidImages.inline(text, full.payload?.let { inlineImages(svc, message.remoteId, it, text) }.orEmpty())
+            },
             plain = plain.toString().takeIf { it.isNotBlank() },
             attachments = attachments
         )
@@ -206,6 +228,30 @@ class GmailRemote(
             }
         }.map { }
 
+    /**
+     * Gmail label ids (e.g. "TRASH") are not IMAP mailbox names, so emptying
+     * trash must go through the REST API: list the label's ids page by page
+     * and permanently remove them with `batchDelete` (max 1000 ids a call).
+     */
+    override suspend fun emptyFolder(folder: MailFolder): Result<Int> = gmail { svc ->
+        val ids = mutableListOf<String>()
+        var pageToken: String? = null
+        do {
+            val page = svc.users().messages().list(USER)
+                .setLabelIds(listOf(folder.serverId))
+                .setIncludeSpamTrash(true)
+                .setMaxResults(500L)
+                .setPageToken(pageToken)
+                .execute()
+            page.messages?.mapNotNullTo(ids) { it.id }
+            pageToken = page.nextPageToken
+        } while (pageToken != null)
+        ids.chunked(1000).forEach { chunk ->
+            svc.users().messages().batchDelete(USER, BatchDeleteMessagesRequest().setIds(chunk)).execute()
+        }
+        ids.size
+    }
+
     override suspend fun move(from: MailFolder, message: MailMessage, to: MailFolder): Result<Unit> =
         gmail { svc ->
             svc.users().messages().modify(USER, message.remoteId, moveRequest(from, to)).execute()
@@ -243,6 +289,33 @@ class GmailRemote(
     }.map { }
 
     // region helpers
+
+    /**
+     * Metadata for [ids] via Gmail batch requests ([BATCH_SIZE] per HTTP
+     * round-trip) instead of one `messages.get` call each. Keeps [ids]'
+     * order; a message that fails individually (e.g. deleted meanwhile) is
+     * skipped, as before.
+     */
+    private fun fetchMetadata(svc: Gmail, ids: List<String>): List<GmailMessage> {
+        val results = arrayOfNulls<GmailMessage>(ids.size)
+        ids.indices.chunked(BATCH_SIZE).forEach { chunk ->
+            val batch = svc.batch()
+            chunk.forEach { index ->
+                svc.users().messages().get(USER, ids[index])
+                    .setFormat("metadata")
+                    .setMetadataHeaders(METADATA_HEADERS)
+                    .queue(batch, object : JsonBatchCallback<GmailMessage>() {
+                        override fun onSuccess(message: GmailMessage, responseHeaders: HttpHeaders) {
+                            results[index] = message
+                        }
+
+                        override fun onFailure(error: GoogleJsonError, responseHeaders: HttpHeaders) = Unit
+                    })
+            }
+            batch.execute()
+        }
+        return results.filterNotNull()
+    }
 
     private fun rawOf(message: OutgoingMessage): String {
         val mime = MimeBuilder.build(account.email, account.displayName, message)
@@ -296,6 +369,41 @@ class GmailRemote(
             mimeType == "text/plain" -> part.body?.data?.let { plain.append(decode(it)) }
             part.parts != null -> part.parts.forEach { collect(it, html, plain, attachments) }
         }
+    }
+
+    /**
+     * Data URIs for the inline image parts [html] references by `cid:`. Gmail
+     * only ships small part bodies inline; larger ones are fetched through
+     * `messages.attachments.get`, within [CidImages]'s size budget.
+     */
+    private fun inlineImages(svc: Gmail, messageId: String, payload: MessagePart, html: String): Map<String, String> {
+        val referenced = CidImages.referencedIds(html)
+        if (referenced.isEmpty()) return emptyMap()
+        val budget = CidImages.Budget()
+        val result = mutableMapOf<String, String>()
+        fun walk(part: MessagePart) {
+            part.parts?.forEach(::walk)
+            val mimeType = part.mimeType.orEmpty()
+            if (!mimeType.startsWith("image/", ignoreCase = true)) return
+            val contentId = part.headers.orEmpty()
+                .firstOrNull { it.name.equals("Content-ID", ignoreCase = true) }?.value ?: return
+            val id = CidImages.normalizeId(contentId)
+            if (id !in referenced || id in result) return
+            val declaredSize = part.body?.size ?: 0
+            if (declaredSize > CidImages.MAX_IMAGE_BYTES) return
+            runCatching {
+                val encoded = part.body?.data
+                    ?: part.body?.attachmentId?.let { attachmentId ->
+                        svc.users().messages().attachments().get(USER, messageId, attachmentId).execute().data
+                    }
+                    ?: return@runCatching
+                val bytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP)
+                val uri = CidImages.dataUri(mimeType, bytes) ?: return@runCatching
+                if (budget.take(bytes.size)) result[id] = uri
+            }
+        }
+        walk(payload)
+        return result
     }
 
     private fun decode(data: String): String =

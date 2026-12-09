@@ -20,9 +20,6 @@ interface MessageFlagDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertOrIgnore(flag: MessageFlagEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertOrIgnoreAll(flags: List<MessageFlagEntity>): List<Long>
-
     /**
      * Reactive snapshot of every flag row for [accountId]. Joined at
      * read time against the main [MessageDao] by the repository.
@@ -52,6 +49,4 @@ interface MessageFlagDao {
     @Query("SELECT * FROM message_flags WHERE accountId = :accountId")
     suspend fun getByAccount(accountId: Long): List<MessageFlagEntity>
 
-    @Query("DELETE FROM message_flags WHERE accountId = :accountId AND messageId = :messageId")
-    suspend fun deleteOne(accountId: Long, messageId: String)
 }

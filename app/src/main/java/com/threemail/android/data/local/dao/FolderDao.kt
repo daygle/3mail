@@ -58,9 +58,6 @@ interface FolderDao {
     @Query("UPDATE folders SET syncVersion = :syncVersion WHERE id = :id")
     suspend fun updateSyncVersion(id: Long, syncVersion: Long)
 
-    @Query("UPDATE folders SET unreadCount = :unreadCount WHERE id = :id")
-    suspend fun updateUnreadCount(id: Long, unreadCount: Int)
-
     @Query("UPDATE folders SET isHidden = :isHidden WHERE id = :id")
     suspend fun setHidden(id: Long, isHidden: Boolean)
 
