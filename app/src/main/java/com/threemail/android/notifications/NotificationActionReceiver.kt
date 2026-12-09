@@ -83,7 +83,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 subject = MailText.replySubject(message.subject),
                 textBody = input,
                 inReplyTo = message.messageId,
-                references = message.threadId ?: message.messageId
+                // threadId is an internal grouping key (a Gmail thread id on Gmail
+                // accounts), not a Message-ID, so it must never go in References.
+                references = message.messageId
             )
         )
         syncScheduler.enqueueSendMail()

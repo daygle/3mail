@@ -2,6 +2,7 @@ package com.threemail.android.ui.screens.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.threemail.android.data.crypto.OpenPgpController
 import com.threemail.android.data.repository.AccountRepository
 import com.threemail.android.domain.model.Account
 import com.threemail.android.push.PushController
@@ -16,7 +17,8 @@ import javax.inject.Inject
 class AccountViewModel @Inject constructor(
     private val accountRepository: AccountRepository,
     private val pushController: PushController,
-    private val syncScheduler: SyncScheduler
+    private val syncScheduler: SyncScheduler,
+    private val openPgpController: OpenPgpController
 ) : ViewModel() {
 
     data class UiState(
@@ -32,15 +34,15 @@ class AccountViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             runCatching {
-            accountRepository.getAccounts().collect { accounts ->
-                _uiState.value = _uiState.value.copy(
-                    accounts = accounts,
-                    isLoading = false,
-                    pendingRemoval = _uiState.value.pendingRemoval?.takeIf { pending ->
-                        accounts.any { it.id == pending.id }
-                    }
-                )
-            }
+                accountRepository.getAccounts().collect { accounts ->
+                    _uiState.value = _uiState.value.copy(
+                        accounts = accounts,
+                        isLoading = false,
+                        pendingRemoval = _uiState.value.pendingRemoval?.takeIf { pending ->
+                            accounts.any { it.id == pending.id }
+                        }
+                    )
+                }
             }.onFailure { e ->
                 _uiState.value = _uiState.value.copy(error = e.message ?: "Failed to load accounts")
             }
@@ -60,9 +62,13 @@ class AccountViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(pendingRemoval = null)
         viewModelScope.launch {
             accountRepository.deleteAccount(account)
-            // Tear down the account's dedicated periodic sync so a deleted
-            // account can't keep waking WorkManager.
+            // Tear down everything still running or stored for the account:
+            // its periodic sync (so it can't keep waking WorkManager), its IDLE
+            // push connection (which holds its credentials), and its own PGP
+            // secret key.
             syncScheduler.cancelPeriodicSyncForAccount(account.id)
+            if (account.pushEnabled) pushController.disablePushFor(account.id)
+            runCatching { openPgpController.deleteKeyMaterial(account.id) }
         }
     }
 

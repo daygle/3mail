@@ -123,17 +123,14 @@ class MailSyncWorker(
                                 .filter { it.messageId !in existingIds && !it.isRead }
                             newMessagesToNotify += fresh
                         }
-                        // Autocrypt-key learner (RFC 8180). After the new
-                        // messages are persisted to Room we ask the IMAP
-                        // server for each new UID's full header set and
-                        // parse any `Autocrypt` / `Autocrypt-Gossip`
-                        // header. Resolved keydata is merged into
-                        // Account.peerKeys so the next compose for these
-                        // recipients skips the WKD round-trip. The learner
-                        // is a no-op for Gmail / POP3 / passphrase-only
-                        // MOVED folders; failures here are logged but
-                        // never abort the sync - a missing key just means
-                        // we fall back to WKD on the next compose.
+                        // Autocrypt-key learner. After the new messages are
+                        // persisted we fetch just the From/Autocrypt headers
+                        // for each new UID (one batched FETCH) and keep a key
+                        // only when the header's addr= matches the sender.
+                        // Learned keys are merged into Account.peerKeys so the
+                        // next compose skips the WKD round-trip. No-op for
+                        // Gmail / POP3; failures are logged but never abort
+                        // the sync - we just fall back to WKD.
                         if (folder.type == FolderType.INBOX) {
                             val newUids = toSave.mapNotNull { it.uid.takeIf { uid -> uid > 0L } }
                             if (newUids.isNotEmpty()) {

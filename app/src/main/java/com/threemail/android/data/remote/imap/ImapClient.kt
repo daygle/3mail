@@ -32,8 +32,10 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.charset.Charset
 import java.util.Properties
 import javax.mail.Address
+import javax.mail.FetchProfile
 import javax.mail.AuthenticationFailedException
 import javax.mail.Flags
 import javax.mail.Folder
@@ -44,8 +46,10 @@ import javax.mail.Part
 import javax.mail.Session
 import javax.mail.Store
 import javax.mail.UIDFolder
+import javax.mail.internet.ContentType
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
+import javax.mail.internet.MimeUtility
 
 class ImapClient(
     private val account: Account,
@@ -191,7 +195,11 @@ class ImapClient(
             try {
                 block(folder)
             } finally {
-                runCatching { folder.close(mode == Folder.READ_WRITE) }
+                // Never close(true): that expunges EVERY \Deleted message in the
+                // folder, including ones another client deliberately left
+                // flagged-but-recoverable. Operations that delete expunge
+                // exactly their own message via expungeOnly().
+                runCatching { folder.close(false) }
             }
         } finally {
             runCatching { store.close() }
@@ -395,9 +403,9 @@ class ImapClient(
                         javax.mail.search.BodyTerm(text)
                     )
                 )
-                folder.search(term)
-                    .takeLast(limit)
-                    .map { it.toHeaderMessage(folder) }
+                val hits = folder.search(term).takeLast(limit).toTypedArray()
+                prefetchHeaders(folder, hits)
+                hits.map { it.toHeaderMessage(folder) }
             }.let { Result.success(it) }
         } catch (e: RecoverableAuthException) {
             throw e
@@ -441,15 +449,24 @@ class ImapClient(
     /**
      * Incrementally fetches messages with UID greater than [sinceUid]. Returns the
      * new messages plus the highest UID observed so callers can persist a cursor.
+     *
+     * The initial fetch ([sinceUid] == 0) takes the NEWEST [limit] messages - the
+     * synced window. An incremental fetch takes the OLDEST [limit] above the
+     * cursor instead: the cursor then advances only past what was actually
+     * fetched, so a backlog larger than one page is picked up by the next page
+     * instead of being skipped forever.
      */
     suspend fun fetchMessagesSince(folderServerId: String, sinceUid: Long, limit: Int = 100): Result<RemoteFetch> =
         try {
             withFolder(folderServerId, Folder.READ_ONLY) { folder ->
-                val fetched = folder.getMessagesByUID(sinceUid + 1, UIDFolder.LASTUID)
+                // UID ranges are inclusive and "n:*" always matches the last
+                // message, even when its UID is below n - hence the filter.
+                val newer = folder.getMessagesByUID(sinceUid + 1, UIDFolder.LASTUID)
                     ?.filterNotNull()
                     ?.filter { folder.getUID(it) > sinceUid }
-                    ?.takeLast(limit)
-                    ?: emptyList()
+                    .orEmpty()
+                val fetched = (if (sinceUid > 0) newer.take(limit) else newer.takeLast(limit)).toTypedArray()
+                prefetchHeaders(folder, fetched)
                 val mapped = fetched.map { it.toHeaderMessage(folder) }
                 val maxUid = mapped.maxOfOrNull { it.uid } ?: sinceUid
                 RemoteFetch(mapped, maxUid)
@@ -564,66 +581,35 @@ class ImapClient(
     }
 
     /**
-     * Fetches only the envelope headers (RFC 5322 §3.6.1 plus any MIME
-     * extensions like `Autocrypt` / `Autocrypt-Gossip`). Cheaper than
-     * [fetchBody] for the opportunistic Autocrypt-key-learning path
-     * because headers are delivered as one block per message and are
-     * typically tens of KB - the entire MIME body is never read.
-     *
-     * JavaMail exposes headers as a flat list of `name: value` lines
-     * via [javax.mail.Message.getAllHeaders]. Multi-value headers
-     * (References, Received) are split on newline into a list so the
-     * caller doesn't have to re-parse.
-     *
-     * Returns an empty map when the message is not found so callers
-     * can iterate `fetchMessages*` results and synchronously call this
-     * helper without a per-UID exception path.
+     * Fetches only the header fields named in [names] for each of [uids], in
+     * one `UID FETCH ... BODY.PEEK[HEADER.FIELDS (...)]` round-trip; the body
+     * is never read. Values are unfolded (a long header such as an Autocrypt
+     * `keydata=` arrives folded over many lines) and a repeated header keeps
+     * every occurrence. UIDs the server no longer has are simply absent from
+     * the result, as is a folder that cannot be addressed by UID.
      */
-    suspend fun fetchMessageHeaders(folderServerId: String, uid: Long): Result<Map<String, List<String>>> =
-        fetchMessagesHeaders(folderServerId, listOf(uid)).map { it[uid] ?: emptyMap() }
-
-    /**
-     * Batch version of [fetchMessageHeaders]. Uses `FETCH <range> (FLAGS ENVELOPE)`
-     * or similar via JavaMail's `FetchProfile` to read only the metadata for
-     * multiple UIDs in a single network round-trip.
-     */
-    suspend fun fetchMessagesHeaders(
+    suspend fun fetchHeaderFields(
         folderServerId: String,
-        uids: List<Long>
+        uids: List<Long>,
+        names: List<String>
     ): Result<Map<Long, Map<String, List<String>>>> = try {
-        withFolder(folderServerId, Folder.READ_ONLY) { folder ->
-            if (uids.isEmpty()) return@withFolder emptyMap()
-            
-            val uidFolder = folder as? UIDFolder 
-                ?: return@withFolder emptyMap()
-            
-            val messages = uidFolder.getMessagesByUID(uids.toLongArray())
-            val fp = javax.mail.FetchProfile().apply {
-                add(javax.mail.FetchProfile.Item.ENVELOPE)
-                add(javax.mail.FetchProfile.Item.CONTENT_INFO)
-                // Add any extra headers we need for Autocrypt/Gossip.
-                add("Autocrypt")
-                add("Autocrypt-Gossip")
-                add("Message-ID")
-                add("References")
-                add("In-Reply-To")
-            }
-            folder.fetch(messages, fp)
-
-            messages.filterNotNull().associate { msg ->
-                val uid = uidFolder.getUID(msg)
-                val headersMap = mutableMapOf<String, MutableList<String>>()
-                val enumeration = msg.allHeaders
-                while (enumeration != null && enumeration.hasMoreElements()) {
-                    val header = enumeration.nextElement() as javax.mail.Header
-                    val values = header.value.split('\n')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                    headersMap.getOrPut(header.name) { mutableListOf() }.addAll(values)
+        if (uids.isEmpty()) {
+            Result.success(emptyMap())
+        } else {
+            withFolder(folderServerId, Folder.READ_ONLY) { folder ->
+                val messages = folder.getMessagesByUID(uids.toLongArray()).filterNotNull().toTypedArray()
+                val profile = FetchProfile().apply {
+                    add(UIDFolder.FetchProfileItem.UID)
+                    names.forEach { add(it) }
                 }
-                uid to headersMap
-            }
-        }.let { Result.success(it) }
+                folder.fetch(messages, profile)
+                messages.associate { msg ->
+                    folder.getUID(msg) to names.associateWith { name ->
+                        msg.getHeader(name)?.map { MimeUtility.unfold(it).trim() }.orEmpty()
+                    }
+                }
+            }.let { Result.success(it) }
+        }
     } catch (e: RecoverableAuthException) {
         throw e
     } catch (e: Exception) {
@@ -708,8 +694,9 @@ class ImapClient(
         }
         return try {
             withFolder(folderServerId, Folder.READ_WRITE) { folder ->
-                folder.getMessageByUID(uid)?.setFlag(Flags.Flag.DELETED, true)
-                folder.expunge()
+                val msg = folder.getMessageByUID(uid) ?: return@withFolder
+                msg.setFlag(Flags.Flag.DELETED, true)
+                folder.expungeOnly(arrayOf(msg))
             }
             Result.success(Unit)
         } catch (e: RecoverableAuthException) {
@@ -851,12 +838,18 @@ class ImapClient(
                     try {
                         val msg = source.getMessageByUID(uid)
                         if (msg != null) {
-                            source.copyMessages(arrayOf(msg), dest)
-                            msg.setFlag(Flags.Flag.DELETED, true)
-                            source.expunge()
+                            val batch = arrayOf(msg)
+                            if ((store as? IMAPStore)?.hasCapability("MOVE") == true) {
+                                // RFC 6851: atomic server-side move.
+                                source.moveMessages(batch, dest)
+                            } else {
+                                source.copyMessages(batch, dest)
+                                msg.setFlag(Flags.Flag.DELETED, true)
+                                source.expungeOnly(batch)
+                            }
                         }
                     } finally {
-                        runCatching { source.close(true) }
+                        runCatching { source.close(false) }
                     }
                 } finally {
                     runCatching { store.close() }
@@ -964,6 +957,39 @@ class ImapClient(
         AccountType.IMAP, AccountType.POP3 -> account.outgoingSecret ?: throw IllegalStateException("IMAP account requires password")
     }
 
+    /**
+     * Expunge only [messages] (already flagged \Deleted). Uses UID EXPUNGE
+     * (RFC 4315 UIDPLUS) so other \Deleted messages in the folder - e.g. ones
+     * another client flagged but kept recoverable - are left alone. Servers
+     * without UIDPLUS only offer a folder-wide EXPUNGE, which is the best
+     * available there.
+     */
+    private fun IMAPFolder.expungeOnly(messages: Array<Message>) {
+        if ((store as? IMAPStore)?.hasCapability("UIDPLUS") == true) {
+            expunge(messages)
+        } else {
+            expunge()
+        }
+    }
+
+    /**
+     * Load everything [toHeaderMessage] reads for [messages] in ONE FETCH
+     * command. Without it JavaMail lazily issues a separate round-trip per
+     * message for the envelope, flags, structure and each threading header.
+     */
+    private fun prefetchHeaders(folder: IMAPFolder, messages: Array<Message>) {
+        if (messages.isEmpty()) return
+        val profile = FetchProfile().apply {
+            add(FetchProfile.Item.ENVELOPE)
+            add(FetchProfile.Item.FLAGS)
+            add(FetchProfile.Item.CONTENT_INFO)
+            add(UIDFolder.FetchProfileItem.UID)
+            add("References")
+            add("In-Reply-To")
+        }
+        folder.fetch(messages, profile)
+    }
+
     // region parsing
 
     private fun Message.toHeaderMessage(folder: IMAPFolder): MailMessage {
@@ -975,7 +1001,11 @@ class ImapClient(
         return MailMessage(
             accountId = account.id,
             folderId = 0,
-            messageId = messageIdHeader ?: messageNumber.toString(),
+            // A message without a Message-ID falls back to its UID, which is
+            // stable within the folder. (The sequence number used before
+            // shifts after every expunge, so two different messages could
+            // collide on the unique key and overwrite each other.)
+            messageId = messageIdHeader ?: "uid-$uid",
             threadId = ThreadUtil.deriveThreadId(messageIdHeader, references, inReplyTo),
             subject = subject ?: "(no subject)",
             from = from?.map { it.toEmailAddress() } ?: emptyList(),
@@ -1088,13 +1118,6 @@ class ImapClient(
         )
     }
 
-    /**
-     * Read only a bounded prefix using JavaMail's BODY.PEEK stream. Servers
-     * commonly return the first IMAP body chunk without marking the message
-     * seen. The prefix is intentionally best-effort: if a server rejects
-     * partial PEEK, the list still renders immediately with an empty snippet
-     * and the detail screen can fetch the complete body later.
-     */
     /** Invoke JavaMail's protected MIME stream accessor with BODY.PEEK. */
     private fun IMAPMessage.peekMimeStream(): InputStream {
         val method = IMAPMessage::class.java.getDeclaredMethod(
@@ -1105,10 +1128,21 @@ class ImapClient(
         return method.invoke(this, true) as InputStream
     }
 
+    /**
+     * Inbox snippet from a bounded prefix of the message's `BODY.PEEK[TEXT]`,
+     * which leaves the message unseen and never walks the MIME tree. Best
+     * effort: if a server rejects partial PEEK the list still renders with an
+     * empty snippet, and the detail screen fetches the complete body later.
+     *
+     * TEXT has no message headers. For a single-part message it is the body
+     * itself, decoded here with its transfer encoding and charset. For a
+     * multipart it starts with the first part's boundary and headers, which
+     * are skipped up to the first blank line.
+     */
     private fun previewFromPeek(message: Message): String = try {
         val imap = message as? IMAPMessage ?: return ""
         val bytes = imap.peekMimeStream().use { input ->
-            val out = ByteArray(768)
+            val out = ByteArray(PREVIEW_PEEK_BYTES)
             var offset = 0
             while (offset < out.size) {
                 val read = input.read(out, offset, out.size - offset)
@@ -1117,14 +1151,39 @@ class ImapClient(
             }
             out.copyOf(offset)
         }
-        val raw = String(bytes, Charsets.UTF_8)
-            .substringAfter("\r\n\r\n", missingDelimiterValue = String(bytes, Charsets.UTF_8))
-        MailText.stripHtml(raw)
-            .replace(Regex("\\s+"), " ")
+        val text = if (imap.isMimeType("multipart/*")) {
+            String(bytes, Charsets.UTF_8).substringAfter("\r\n\r\n", missingDelimiterValue = "")
+        } else {
+            decodeBodyPrefix(bytes, imap.encoding, imap.contentType)
+        }
+        MailText.stripHtml(text)
+            .replace(WHITESPACE, " ")
             .trim()
             .take(200)
     } catch (_: Exception) {
         ""
+    }
+
+    /**
+     * Decode a (possibly truncated) single-part body prefix. Base64 is cut back
+     * to its last complete line first, so the truncated tail can't make the
+     * decoder fail.
+     */
+    private fun decodeBodyPrefix(bytes: ByteArray, encoding: String?, contentType: String?): String {
+        val charset = runCatching {
+            ContentType(contentType).getParameter("charset")
+                ?.let { Charset.forName(MimeUtility.javaCharset(it)) }
+        }.getOrNull() ?: Charsets.UTF_8
+        val input = if (encoding.equals("base64", ignoreCase = true)) {
+            val lastLineEnd = bytes.lastIndexOf('\n'.code.toByte())
+            if (lastLineEnd >= 0) bytes.copyOf(lastLineEnd + 1) else bytes
+        } else {
+            bytes
+        }
+        val decoded = runCatching {
+            MimeUtility.decode(ByteArrayInputStream(input), encoding ?: "7bit").use { it.readBytes() }
+        }.getOrDefault(input)
+        return String(decoded, charset)
     }
 
     // endregion
@@ -1138,6 +1197,11 @@ class ImapClient(
          * worst case (a sparse cache) and keeps a single command reasonable.
          */
         private const val UID_EXISTENCE_CHUNK = 1000
+
+        /** Body bytes PEEKed per message for the inbox snippet. */
+        private const val PREVIEW_PEEK_BYTES = 768
+
+        private val WHITESPACE = Regex("\\s+")
 
         /**
          * Capability keywords surfaced via [IMAPStore.hasCapability]. Picked

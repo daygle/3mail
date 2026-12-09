@@ -155,4 +155,11 @@ interface MailRemote {
      */
     suspend fun folderSeparator(): Result<Char> =
         Result.failure(UnsupportedOperationException("This account type has no folder separator"))
+
+    /**
+     * Permanently delete every message in [folder] (used by "Empty trash").
+     * Returns how many were removed. Default fails: POP3 has no folders.
+     */
+    suspend fun emptyFolder(folder: MailFolder): Result<Int> =
+        Result.failure(UnsupportedOperationException("This account type does not support emptying a folder"))
 }

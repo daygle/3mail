@@ -250,10 +250,6 @@ class CalendarEventViewModel @Inject constructor(
     fun consumeResult() {
         _saveResult.value = CalendarSaveResult.Idle
     }
-
-    companion object {
-        const val ACCOUNT_COLOR_COUNT = 6
-    }
 }
 
 /**

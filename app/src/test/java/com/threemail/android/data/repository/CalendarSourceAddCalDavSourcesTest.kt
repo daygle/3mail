@@ -91,8 +91,6 @@ class CalendarSourceAddCalDavSourcesTest {
 
         override suspend fun setDisplayName(id: Long, displayName: String) = notStubbed()
 
-        override suspend fun setColor(id: Long, color: String?) = notStubbed()
-
         override suspend fun markSynced(id: Long, syncedAt: Long) = notStubbed()
 
         override suspend fun markSyncError(id: Long, error: String) = notStubbed()

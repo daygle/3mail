@@ -1,12 +1,9 @@
 package com.threemail.android.ui.screens.message
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -276,19 +273,6 @@ fun MessageDetailScreen(
     }
 
     // OpenKeychain passphrase prompt for decryption.
-    val pgpActionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onPgpUserActionResult()
-        }
-    }
-    LaunchedEffect(state.pgpUserAction) {
-        state.pgpUserAction?.let { pi ->
-            pgpActionLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-        }
-    }
-
     LaunchedEffect(state.openFile) {
         state.openFile?.let { file ->
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -817,8 +801,9 @@ private fun formatHeaderDate(epochMillis: Long): String =
  * - File and content access are disabled.
  * - Mixed content is blocked.
  * - DOM storage is disabled.
- * - Remote image loads are blocked until user explicitly enables them.
- * - Link taps are intercepted and routed to the system browser via [launchExternal].
+ * - All remote sub-resources (images, CSS, fonts, frames) are blocked until
+ *   the user explicitly enables them.
+ * - User-initiated link taps are routed to the system browser via [launchExternal].
  */
 @Suppress("ViewConstructor")
 class SafeWebView(
@@ -828,9 +813,14 @@ class SafeWebView(
         runCatching { context.startActivity(intent) }
     }
 ) : WebView(context) {
+    /** Read on the WebView's network thread by [WebViewClient.shouldInterceptRequest]. */
+    @Volatile
+    private var remoteContentAllowed: Boolean = false
+
     var loadImages: Boolean = false
         set(value) {
             field = value
+            remoteContentAllowed = value
             settings.loadsImagesAutomatically = value
             settings.blockNetworkImage = !value
             // When the user opts in to loading images, also allow http://
@@ -872,10 +862,28 @@ class SafeWebView(
                 request: WebResourceRequest?
             ): Boolean {
                 val target = request?.url ?: return false
-                if (target.scheme == "http" || target.scheme == "https" || target.scheme == "mailto") {
+                // Only open links the user actually tapped: a body (e.g. a
+                // meta-refresh) must not be able to launch a browser on its own.
+                if (request.hasGesture() &&
+                    (target.scheme == "http" || target.scheme == "https" || target.scheme == "mailto")
+                ) {
                     launchExternal(target)
                 }
                 return true
+            }
+
+            /**
+             * [blockNetworkImage] only covers <img>; stylesheets, @import,
+             * fonts, CSS background images and iframes would still fetch and
+             * work as tracking beacons. Until the user opts in to remote
+             * content, answer every sub-resource request with an empty body.
+             */
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                if (request == null || request.isForMainFrame || remoteContentAllowed) return null
+                return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
             }
         }
         loadImages = false

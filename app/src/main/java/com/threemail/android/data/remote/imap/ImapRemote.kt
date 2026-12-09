@@ -97,4 +97,7 @@ class ImapRemote(private val client: ImapClient) : MailRemote {
 
     override suspend fun folderSeparator(): Result<Char> =
         client.folderSeparator()
+
+    override suspend fun emptyFolder(folder: MailFolder): Result<Int> =
+        client.emptyTrashFolder(folder.serverId)
 }

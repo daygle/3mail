@@ -26,8 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -78,7 +77,8 @@ class MainActivity : FragmentActivity() {
         setContent {
             val themeViewModel: ThemeViewModel = hiltViewModel()
             val themeSettings by themeViewModel.settings.collectAsState()
-            val appSettings by settingsRepository.settings.collectAsState(initial = AppSettings())
+            // null until DataStore's first real emission.
+            val loadedSettings by settingsRepository.settings.collectAsState<AppSettings, AppSettings?>(initial = null)
             val unlocked by biometricUnlocked.collectAsState()
             val authenticationUnavailable by biometricUnavailable.collectAsState()
 
@@ -87,18 +87,21 @@ class MainActivity : FragmentActivity() {
             // (not the mail) until the first emission: treating the default
             // "not locked" value as authoritative exposed inbox rows - and ran
             // the inbox ViewModels - for a frame before authentication.
-            val settingsLoaded = remember { mutableStateOf(false) }
-            LaunchedEffect(appSettings) { settingsLoaded.value = true }
+            //
+            // (Keying a LaunchedEffect on a non-null default does not work: it
+            // also fires for the default value on the very first composition.)
+            val appSettings = loadedSettings ?: AppSettings()
+            val settingsLoaded = loadedSettings != null
             // Derived straight from the loaded settings (not from the separate
             // flow) so no recomposition can ever see `loaded && not locked`
             // for an account that is locked.
-            val lockNeeded = settingsLoaded.value && appSettings.biometricLockEnabled
+            val lockNeeded = settingsLoaded && appSettings.biometricLockEnabled
 
             // Only trust the preference AFTER DataStore's first emission.
             // Turning the lock on must also drop any "unlocked" flag left over
             // from the pre-load default or from an earlier settings state.
-            LaunchedEffect(settingsLoaded.value, appSettings.biometricLockEnabled) {
-                if (!settingsLoaded.value) return@LaunchedEffect
+            LaunchedEffect(settingsLoaded, appSettings.biometricLockEnabled) {
+                if (!settingsLoaded) return@LaunchedEffect
                 biometricLockEnabled = appSettings.biometricLockEnabled
                 if (!appSettings.biometricLockEnabled) {
                     biometricUnavailable.value = false
@@ -117,7 +120,7 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    if (!settingsLoaded.value) {
+                    if (!settingsLoaded) {
                         // Lock preference not loaded yet: show nothing rather
                         // than a frame of the mailbox.
                     } else if (!lockNeeded || unlocked) {
@@ -209,9 +212,9 @@ class MainActivity : FragmentActivity() {
                     biometricUnlocked.value = false
                 }
 
-                override fun onAuthenticationFailed() {
-                    biometricPromptShowing = false
-                }
+                // onAuthenticationFailed (an unrecognised finger) is not terminal:
+                // the prompt stays up, so the "showing" flag must not be cleared
+                // there or onResume could stack a second prompt.
             }
         ).authenticate(promptInfo)
     }
@@ -245,28 +248,24 @@ private fun BiometricLockScreen(
             tint = MaterialTheme.colorScheme.primary
         )
         Text(
-            text = stringResourceCompat(com.threemail.android.R.string.biometric_unlock_title),
+            text = stringResource(R.string.biometric_unlock_title),
             style = MaterialTheme.typography.headlineSmall,
             modifier = Modifier.padding(top = 16.dp)
         )
         Text(
             text = if (unavailable) {
-                stringResourceCompat(com.threemail.android.R.string.biometric_unavailable)
+                stringResource(R.string.biometric_unavailable)
             } else {
-                stringResourceCompat(com.threemail.android.R.string.biometric_unlock_subtitle)
+                stringResource(R.string.biometric_unlock_subtitle)
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp, bottom = 20.dp)
         )
-        Button(onClick = onRetry) { Text(stringResourceCompat(com.threemail.android.R.string.biometric_retry)) }
+        Button(onClick = onRetry) { Text(stringResource(R.string.biometric_retry)) }
         if (unavailable) {
             androidx.compose.material3.TextButton(onClick = onOpenSecuritySettings) {
-                Text(stringResourceCompat(com.threemail.android.R.string.open_security_settings))
+                Text(stringResource(R.string.open_security_settings))
             }
         }
     }
 }
-
-@Composable
-private fun stringResourceCompat(id: Int): String =
-    androidx.compose.ui.res.stringResource(id)

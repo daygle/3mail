@@ -89,7 +89,7 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-        // One step behind the compiler (2.4.21): 2.2 is deprecated there.
+        // Pinned below the compiler (libs.versions.toml `kotlin`); 2.2 is deprecated there.
         languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_3)
         freeCompilerArgs.add("-Xannotation-default-target=param-property")
     }

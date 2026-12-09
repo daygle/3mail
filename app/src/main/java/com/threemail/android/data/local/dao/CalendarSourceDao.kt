@@ -44,9 +44,6 @@ interface CalendarSourceDao {
     @Query("UPDATE calendar_sources SET displayName = :displayName WHERE id = :id")
     suspend fun setDisplayName(id: Long, displayName: String)
 
-    @Query("UPDATE calendar_sources SET color = :color WHERE id = :id")
-    suspend fun setColor(id: Long, color: String?)
-
     /** Sync bookkeeping: success clears the error, failure records it. */
     @Query("UPDATE calendar_sources SET lastSyncedAt = :syncedAt, lastError = NULL WHERE id = :id")
     suspend fun markSynced(id: Long, syncedAt: Long)

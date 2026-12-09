@@ -76,8 +76,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # local.properties is checked in with a developer-specific (Windows)
-      # sdk.dir, so point it at the runner's SDK instead of the committed value.
+      # local.properties is git-ignored; generate one pointing at the runner's SDK.
       - name: Configure Android SDK path
         run: echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
 

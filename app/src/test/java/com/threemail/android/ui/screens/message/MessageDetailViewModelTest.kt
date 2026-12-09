@@ -227,7 +227,6 @@ class MessageDetailViewModelTest {
             accountRepository = accountRepository,
             mailRepository = mailRepository,
             mailRemoteFactory = remoteFactory,
-            imapClientFactory = ImapClientFactory(GoogleAuthHelper(context)),
             undoController = undoController
         )
         // In-memory DataStore backed by a per-test tempfile - the
@@ -247,8 +246,7 @@ class MessageDetailViewModelTest {
             mailRemoteFactory = remoteFactory,
             openPgpController = OpenPgpController(
                 context = context,
-                accountRepository = accountRepository,
-                credentialStore = NoopCredentialStore(context)
+                accountRepository = accountRepository
             ),
             settingsRepository = settingsRepository,
             savedStateHandle = SavedStateHandle(mapOf("messageId" to messageId))

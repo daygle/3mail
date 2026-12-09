@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.threemail.android.data.crypto.OpenPgpController
 import com.threemail.android.data.remote.MailRemoteFactory
 import com.threemail.android.data.remote.OutgoingMessage
 import com.threemail.android.data.remote.gmail.RecoverableAuthException
@@ -46,7 +45,6 @@ class ComposeViewModel @Inject constructor(
     private val contactRepository: ContactRepository,
     private val outboxRepository: OutboxRepository,
     private val syncScheduler: SyncScheduler,
-    private val openPgpController: OpenPgpController,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
@@ -59,14 +57,6 @@ class ComposeViewModel @Inject constructor(
         /** Whether to request a read receipt for this message. */
         val requestReadReceipt: Boolean = false,
         /**
-         * Permanently `true` now that the controller is BC-backed and
-         * self-hosted - the proxy for "OpenKeychain is installed" is
-         * obsolete. Retained on UiState so the screen's gating logic
-         * (e.g. hiding the encrypt affordance on old devices) doesn't
-         * need to be rewritten for this drop.
-         */
-        val pgpAvailable: Boolean = false,
-        /**
          * Whether to OpenPGP sign+encrypt this message on send. The
          * actual opportunistic-encryption decision lives in
          * [com.threemail.android.sync.SendMailWorker.sendOutgoing] now,
@@ -75,14 +65,6 @@ class ComposeViewModel @Inject constructor(
          * "always encrypted (when keys)" setting lands.
          */
         val encrypt: Boolean = false,
-        /**
-         * Obsolete - encryption now flows through [com.threemail.android.sync.SendMailWorker]
-         * which has no user-interaction lifecycle yet. Kept on UiState
-         * because [com.threemail.android.ui.screens.compose.ComposeScreen]
-         * reads it via `LaunchedEffect(state.pgpUserAction)`; will be
-         * removed once that screen drops the call site.
-         */
-        val pgpUserAction: android.app.PendingIntent? = null,
         val to: String = "",
         val cc: String = "",
         val bcc: String = "",
@@ -182,7 +164,6 @@ class ComposeViewModel @Inject constructor(
                     selectedAccount = self,
                     identities = identities,
                     selectedIdentity = selectedIdentity,
-                    pgpAvailable = openPgpController.isKeychainInstalled(),
                     to = to,
                     cc = cc,
                     subject = subject,
@@ -424,24 +405,12 @@ class ComposeViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(encrypt = !_uiState.value.encrypt)
     }
 
-    /**
-     * Obsolete companion to the removed inline encrypt path. ComposeScreen
-     * calls this after a `startActivityForResult` returns; clearing the
-     * field is correct in either branch (real PG broker or BC-backed
-     * self-host): the worker doesn't trigger user interaction yet, so the
-     * pending intent is always null in practice. Kept on the public API
-     * until the screen drops its reference.
-     */
-    fun onPgpUserActionResult() {
-        _uiState.value = _uiState.value.copy(pgpUserAction = null)
-    }
-
     fun send() {
         val account = _uiState.value.selectedAccount ?: run {
             _uiState.value = _uiState.value.copy(error = noAccountMessage())
             return
         }
-        _uiState.value = _uiState.value.copy(isSending = true, error = null, recoverableAuthIntent = null, pgpUserAction = null)
+        _uiState.value = _uiState.value.copy(isSending = true, error = null, recoverableAuthIntent = null)
         viewModelScope.launch {
             try {
                 val identity = _uiState.value.selectedIdentity

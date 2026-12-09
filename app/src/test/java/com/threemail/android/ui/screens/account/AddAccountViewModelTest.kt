@@ -215,8 +215,6 @@ class AddAccountViewModelTest {
             return rows.size.toLong()
         }
 
-        override suspend fun getByEmail(email: String): AccountEntity? = rows[email]
-
         override fun getAll(): Flow<List<AccountEntity>> = flowOf(rows.values.toList())
         override suspend fun getAllOnce(): List<AccountEntity> = rows.values.toList()
         override suspend fun getById(id: Long): AccountEntity? = rows.values.firstOrNull { it.id == id }

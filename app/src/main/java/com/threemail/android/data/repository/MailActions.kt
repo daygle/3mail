@@ -3,7 +3,6 @@ package com.threemail.android.data.repository
 import com.threemail.android.data.remote.MailRemote
 import com.threemail.android.data.remote.MailRemoteFactory
 import com.threemail.android.data.remote.gmail.RecoverableAuthException
-import com.threemail.android.data.remote.imap.ImapClientFactory
 import com.threemail.android.domain.model.Account
 import com.threemail.android.domain.model.AccountType
 import com.threemail.android.domain.model.FolderType
@@ -25,7 +24,6 @@ class MailActions @Inject constructor(
     private val accountRepository: AccountRepository,
     private val mailRepository: MailRepository,
     private val mailRemoteFactory: MailRemoteFactory,
-    private val imapClientFactory: ImapClientFactory,
     private val undoController: UndoController
 ) {
 
@@ -345,8 +343,10 @@ class MailActions @Inject constructor(
                 return@withContext Result.success(0)
             }
             try {
-                val client = imapClientFactory.create(account)
-                val expunged = client.emptyTrashFolder(trashFolder.serverId).getOrElse { failure ->
+                // Through MailRemote, not ImapClient: a Gmail account's trash
+                // serverId is the REST label id "TRASH", not an IMAP mailbox.
+                val remote = mailRemoteFactory.create(account)
+                val expunged = remote.emptyFolder(trashFolder).getOrElse { failure ->
                     return@withContext Result.failure(failure)
                 }
                 mailRepository.deleteMessagesInFolder(trashFolder.id)

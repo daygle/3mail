@@ -21,9 +21,6 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): AccountEntity?
 
-    @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
-    suspend fun getByEmail(email: String): AccountEntity?
-
     @Query("UPDATE accounts SET pushEnabled = :enabled WHERE id = :id")
     suspend fun setPushEnabled(id: Long, enabled: Boolean)
 

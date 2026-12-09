@@ -37,18 +37,12 @@ class PushController @Inject constructor(
     fun disablePushFor(accountId: Long) =
         dispatch(buildIntent(ImapIdleService.ACTION_STOP_FOR_ACCOUNT), accountId)
 
-    /** Stops the foreground service entirely (used on the disabled toggle). */
-    fun stopAll() {
-        context.stopService(Intent(context, ImapIdleService::class.java))
-    }
-
     private fun dispatch(intent: Intent, accountId: Long? = null) {
         if (accountId != null) intent.putExtra(ImapIdleService.EXTRA_ACCOUNT_ID, accountId)
         ContextCompat.startForegroundService(context, intent)
     }
 
-    private fun buildIntent(action: String): Intent =
-        Intent(action).setClassName(packageName, ImapIdleService::class.java.name)
+    private fun buildIntent(action: String): Intent = buildIntent(packageName, action)
 
     companion object {
         /**

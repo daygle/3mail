@@ -94,7 +94,6 @@ class MailActionsTest {
             accountRepository = accountRepository,
             mailRepository = mailRepository,
             mailRemoteFactory = moveOnlyRemoteFactory(),
-            imapClientFactory = ImapClientFactory(GoogleAuthHelper(context)),
             undoController = undoController
         )
 

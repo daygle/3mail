@@ -3,6 +3,7 @@ package com.threemail.android.data.remote.gmail
 import android.util.Base64
 import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException
 import com.google.api.services.gmail.Gmail
+import com.google.api.services.gmail.model.BatchDeleteMessagesRequest
 import com.google.api.services.gmail.model.Draft
 import com.google.api.services.gmail.model.Label
 import com.google.api.services.gmail.model.MessagePart
@@ -205,6 +206,30 @@ class GmailRemote(
                 svc.users().messages().trash(USER, message.remoteId).execute()
             }
         }.map { }
+
+    /**
+     * Gmail label ids (e.g. "TRASH") are not IMAP mailbox names, so emptying
+     * trash must go through the REST API: list the label's ids page by page
+     * and permanently remove them with `batchDelete` (max 1000 ids a call).
+     */
+    override suspend fun emptyFolder(folder: MailFolder): Result<Int> = gmail { svc ->
+        val ids = mutableListOf<String>()
+        var pageToken: String? = null
+        do {
+            val page = svc.users().messages().list(USER)
+                .setLabelIds(listOf(folder.serverId))
+                .setIncludeSpamTrash(true)
+                .setMaxResults(500L)
+                .setPageToken(pageToken)
+                .execute()
+            page.messages?.mapNotNullTo(ids) { it.id }
+            pageToken = page.nextPageToken
+        } while (pageToken != null)
+        ids.chunked(1000).forEach { chunk ->
+            svc.users().messages().batchDelete(USER, BatchDeleteMessagesRequest().setIds(chunk)).execute()
+        }
+        ids.size
+    }
 
     override suspend fun move(from: MailFolder, message: MailMessage, to: MailFolder): Result<Unit> =
         gmail { svc ->

@@ -99,8 +99,6 @@ class CalendarSourceLegacyRowSyncTest {
 
         override suspend fun setDisplayName(id: Long, displayName: String) = notStubbed()
 
-        override suspend fun setColor(id: Long, color: String?) = notStubbed()
-
         override suspend fun markSynced(id: Long, syncedAt: Long) {
             markSyncedCalls += id
         }

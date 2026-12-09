@@ -21,11 +21,13 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -180,26 +182,43 @@ class ImapIdleService : Service() {
         jobs[key]?.let { existing ->
             if (existing.isActive) return
         }
-        jobs[key] = scope.launch(CoroutineName("idle-${key.accountId}-${key.folder}")) {
+        // LAZY so the job is in `jobs` before its body (and `finally`) can run.
+        val job = scope.launch(CoroutineName("idle-${key.accountId}-${key.folder}"), start = CoroutineStart.LAZY) {
             try {
-                val account = accountRepository.getAccountById(key.accountId) ?: return@launch
-                val client = imapClientFactory.create(account)
-                if (!client.supportsIdle()) {
-                    Log.w(TAG, "Server for ${account.email} does not advertise IDLE - skipping push")
-                    return@launch
+                // Reconnect with exponential backoff for as long as the target
+                // stays registered. Previously an exception from the IDLE
+                // stream ended push for the session, and a Disconnected retried
+                // at a fixed 15 s forever; worse, the dying job's `finally`
+                // could stopSelf() the service before the reconnect ran.
+                var backoffMs = RECONNECT_BACKOFF_MS
+                while (key in registered) {
+                    val account = accountRepository.getAccountById(key.accountId) ?: return@launch
+                    val client = imapClientFactory.create(account)
+                    try {
+                        if (!client.supportsIdle()) {
+                            Log.w(TAG, "Server for ${account.email} does not advertise IDLE - skipping push")
+                            return@launch
+                        }
+                        client.idle(key.folder).collect { event ->
+                            if (event is IdleEvent.Open) backoffMs = RECONNECT_BACKOFF_MS
+                            handleIdleEvent(key, event)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "IDLE loop failed for $key; retrying in ${backoffMs / 1000}s", e)
+                    }
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2).coerceAtMost(MAX_RECONNECT_BACKOFF_MS)
                 }
-                client.idle(key.folder).collect { event ->
-                    handleIdleEvent(key, event)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "IDLE loop crashed for $key", e)
             } finally {
-                jobs.remove(key)
+                // Only drop our own entry: a replacement job may already be registered.
+                jobs.remove(key, coroutineContext.job)
                 maybeStop()
             }
         }
+        jobs[key] = job
+        job.start()
         promoteToForeground(distinctAccountCount())
     }
 
@@ -241,16 +260,9 @@ class ImapIdleService : Service() {
                 // because the sync only notifies for genuinely-new unread mail.
                 syncScheduler.enqueueImmediateSync(key.accountId)
             }
-            is IdleEvent.Disconnected -> {
+            is IdleEvent.Disconnected ->
+                // The flow completes after this; ensureJob's loop reconnects.
                 Log.w(TAG, "IDLE disconnected for $key: ${event.cause}")
-                jobs.remove(key)
-                // Best-effort reconnect with a fixed backoff so a momentary
-                // network blip doesn't burn the battery looping.
-                scope.launch {
-                    delay(RECONNECT_BACKOFF_MS)
-                    if (key in registered) ensureJob(key)
-                }
-            }
         }
     }
 
@@ -304,6 +316,7 @@ class ImapIdleService : Service() {
         private const val INBOX_FOLDER = "INBOX"
 
         private const val RECONNECT_BACKOFF_MS = 15_000L
+        private const val MAX_RECONNECT_BACKOFF_MS = 15 * 60_000L
         private const val TAG = "ImapIdleService"
     }
 }

@@ -1,6 +1,7 @@
 package com.threemail.android.data.crypto.wkd
 
 import com.threemail.android.data.crypto.ZBase32
+import com.threemail.android.util.readAtMost
 import org.bouncycastle.openpgp.PGPPublicKeyRing
 import org.bouncycastle.openpgp.PGPUtil
 import org.bouncycastle.openpgp.operator.jcajce.JcaKeyFingerprintCalculator
@@ -99,9 +100,8 @@ class WkdClient @Inject constructor() {
             val responseCode = conn.responseCode
             when (responseCode) {
                 in 200..299 -> {
-                    val ring = conn.inputStream?.use { stream ->
-                        parseArmoredRing(stream)
-                    }
+                    val ring = conn.inputStream?.use { it.readAtMost(MAX_BODY_BYTES) }
+                        ?.let { parseArmoredRing(java.io.ByteArrayInputStream(it)) }
                     ring?.let { WkdResult.Success(it) }
                         ?: WkdResult.Failure("Empty body")
                 }
@@ -118,11 +118,8 @@ class WkdClient @Inject constructor() {
      * `application/xml` (older WKD profile). We parse either form into
      * a [PGPPublicKeyRing] - a parse failure means the body is unusable.
      *
-     * Uses the single-arg BC 1.78 constructor
-     * (`PGPPublicKeyRing(InputStream)`) so we sidestep the deprecated
-     * legacy `PGPPublicKeyRing(InputStream, Date, Date)` constructor
-     * which is scheduled for removal and might not survive the next
-     * jcenter cut.
+     * Uses the `(InputStream, KeyFingerPrintCalculator)` constructor; see the
+     * inline note for why the fingerprint calculator is passed explicitly.
      */
     private fun parseArmoredRing(stream: java.io.InputStream): PGPPublicKeyRing? {
         return runCatching {
@@ -136,3 +133,6 @@ class WkdClient @Inject constructor() {
         }.getOrNull()
     }
 }
+
+/** Generous for any real public key ring; bounds a hostile WKD server. */
+private const val MAX_BODY_BYTES = 1024 * 1024
