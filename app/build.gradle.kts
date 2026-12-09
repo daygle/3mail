@@ -106,10 +106,58 @@ kotlin {
 // the version is raised - the artifact is a build-time library and is not
 // packaged in the app. The version follows libs.versions.toml, so a future
 // Kotlin bump keeps the two in step.
+//
+// The same rule also sets security floors for libraries that only reach the
+// build transitively. AGP's lint (lint-gradle -> sdk-common) pulls Bouncy
+// Castle 1.80.x, commons-lang3 3.16.0 and httpclient 4.5.6; Guava comes in
+// older than 33.7.2 from lint, the Dagger/Hilt compiler and, in the shipped
+// app, google-http-client. Each of those versions has a published advisory
+// (Bouncy Castle name-constraint bypass and ASN.1 nesting, Guava
+// deserialization memory use, commons-lang3 ClassUtils recursion, httpclient
+// IDN handling). A requested version below the floor is raised to it; a newer
+// one is left alone. Guava keeps its -android / -jre flavor.
+val securityFloors = mapOf(
+    "org.bouncycastle:bcprov-jdk18on" to libs.versions.bcprov.get(),
+    "org.bouncycastle:bcpkix-jdk18on" to libs.versions.bcprov.get(),
+    "org.bouncycastle:bcutil-jdk18on" to libs.versions.bcprov.get(),
+    "org.bouncycastle:bcpg-jdk18on" to libs.versions.bcprov.get(),
+    "org.apache.commons:commons-lang3" to "3.22.0",
+    "org.apache.httpcomponents:httpclient" to "4.5.14",
+)
+val guavaFloor = "33.7.2"
+
+// True when a plain version such as "1.80.2" or "33.4.0-jre" is below the
+// floor. Ranges and other non-numeric versions are left as requested.
+fun isOlder(version: String, floor: String): Boolean {
+    if (!Regex("""\d+(\.\d+)*(-[A-Za-z]+)?""").matches(version)) return false
+    val a = version.split('.', '-').map { it.toIntOrNull() }
+    val b = floor.split('.', '-').map { it.toIntOrNull() }
+    for (i in b.indices) {
+        val x = a.getOrNull(i) ?: return true
+        val y = b[i] ?: return false
+        if (x != y) return x < y
+    }
+    return false
+}
+
 configurations.configureEach {
     resolutionStrategy.eachDependency {
         if (requested.group == "org.jetbrains.kotlin" && requested.name == "kotlin-metadata-jvm") {
             useVersion(libs.versions.kotlin.get())
+            return@eachDependency
+        }
+        val version = requested.version ?: return@eachDependency
+        val coordinates = "${requested.group}:${requested.name}"
+        when {
+            coordinates == "com.google.guava:guava" && isOlder(version, guavaFloor) -> {
+                val flavor = if (version.endsWith("-android")) "-android" else "-jre"
+                useVersion(guavaFloor + flavor)
+                because("security floor: Guava advisory fixed in $guavaFloor")
+            }
+            coordinates in securityFloors && isOlder(version, securityFloors.getValue(coordinates)) -> {
+                useVersion(securityFloors.getValue(coordinates))
+                because("security floor for a transitive dependency")
+            }
         }
     }
 }
