@@ -86,6 +86,22 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      # CodeQL's Kotlin extractor only accepts compilers below 2.4.30
+      # (KotlinVersionTooRecentError: "Kotlin version 2.5.0 is too recent"),
+      # while the app builds with the catalog's Kotlin (2.5.x). So this job, and
+      # only this job, compiles with the newest Kotlin CodeQL can read. Sources
+      # are pinned to languageVersion 2.3 (app/build.gradle.kts), which 2.4.x
+      # compiles unchanged, so the analysed code is the shipped code. Hilt's
+      # kotlin-metadata-jvm pin follows the catalog version, so it moves too.
+      # Delete this step once CodeQL supports the catalog's Kotlin version.
+      - name: Use a CodeQL-supported Kotlin for analysis
+        env:
+          CODEQL_KOTLIN: "2.4.21"
+        run: |
+          sed -i -E "s/^kotlin = \"[^\"]+\"/kotlin = \"${CODEQL_KOTLIN}\"/" gradle/libs.versions.toml
+          # Fail loudly if the catalog layout changed and nothing was replaced.
+          grep -qx "kotlin = \"${CODEQL_KOTLIN}\"" gradle/libs.versions.toml
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
