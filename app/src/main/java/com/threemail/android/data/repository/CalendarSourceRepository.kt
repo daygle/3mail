@@ -8,6 +8,7 @@ import com.threemail.android.data.remote.calendar.CalDavClient
 import com.threemail.android.data.remote.calendar.IcsCalendarClient
 import com.threemail.android.data.remote.calendar.IcsParser
 import com.threemail.android.data.remote.calendar.IcsWriter
+import com.threemail.android.data.security.SecretStore
 import com.threemail.android.domain.model.CalendarEvent
 import com.threemail.android.domain.model.CalendarSource
 import com.threemail.android.domain.model.CalendarSourceType
@@ -34,7 +35,8 @@ class CalendarSourceRepository @Inject constructor(
     private val sourceDao: CalendarSourceDao,
     private val eventDao: CalendarEventDao,
     private val icsClient: IcsCalendarClient,
-    private val calDavClient: CalDavClient
+    private val calDavClient: CalDavClient,
+    private val secretStore: SecretStore
 ) {
 
     fun observeSources(): Flow<List<CalendarSource>> =
@@ -91,8 +93,8 @@ class CalendarSourceRepository @Inject constructor(
 
     /**
      * Adds one source per picked CalDAV collection and pulls its default
-     * event window. The password stays in the entity - the domain model
-     * never carries it.
+     * event window. The password goes to the Keystore-backed [SecretStore],
+     * never into the Room row (or the domain model).
      */
     suspend fun addCalDavSources(
         calendars: List<CalDavClient.DiscoveredCalendar>,
@@ -116,10 +118,10 @@ class CalendarSourceRepository @Inject constructor(
                     url = calendar.url,
                     displayName = calendar.displayName,
                     color = calendar.color,
-                    username = username,
-                    password = password
+                    username = username
                 )
             )
+            secretStore.saveSecret(secretName(id), password)
             val source = sourceDao.getById(id)!!.toDomain()
             syncSource(source, windowStart, windowEnd)
             sourceDao.getById(id)!!.toDomain()
@@ -135,7 +137,10 @@ class CalendarSourceRepository @Inject constructor(
     }
 
     /** Cached events cascade-delete via the `calendar_events.sourceId` FK. */
-    suspend fun delete(id: Long) = sourceDao.delete(id)
+    suspend fun delete(id: Long) {
+        sourceDao.delete(id)
+        secretStore.deleteSecret(secretName(id))
+    }
 
     /**
      * Refreshes one source's cached window. Failures are recorded on the row
@@ -282,11 +287,31 @@ class CalendarSourceRepository @Inject constructor(
             ?: throw IllegalStateException("Calendar source $sourceId not found")
         val username = entity.username
             ?: throw IllegalStateException("No username stored for this calendar")
-        return username to (entity.password ?: "")
+        val password = secretStore.getSecret(secretName(sourceId))
+            ?: entity.password?.also { migrateLegacyPassword(sourceId, it) }
+            ?: ""
+        return username to password
+    }
+
+    private fun secretName(sourceId: Long) = "caldav:$sourceId"
+
+    /** Moves a plaintext password written by an older build into [secretStore]. */
+    private suspend fun migrateLegacyPassword(sourceId: Long, password: String) {
+        secretStore.saveSecret(secretName(sourceId), password)
+        // Only clear the column once the encrypted copy reads back.
+        if (secretStore.getSecret(secretName(sourceId)) == password) {
+            sourceDao.clearPassword(sourceId)
+        }
     }
 
     /** Refreshes every sync-enabled source over the default window. */
     suspend fun syncAll() {
+        // Move every legacy plaintext password out of Room, including those of
+        // sources that are not sync-enabled and would otherwise keep theirs.
+        sourceDao.getAll().forEach { entity ->
+            val legacy = entity.password ?: return@forEach
+            runCatching { migrateLegacyPassword(entity.id, legacy) }
+        }
         val (windowStart, windowEnd) = defaultWindow()
         getSources().filter { it.syncEnabled }.forEach { source ->
             syncSource(source, windowStart, windowEnd)

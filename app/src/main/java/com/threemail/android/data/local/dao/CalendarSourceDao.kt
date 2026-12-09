@@ -51,6 +51,13 @@ interface CalendarSourceDao {
     @Query("UPDATE calendar_sources SET lastError = :error WHERE id = :id")
     suspend fun markSyncError(id: Long, error: String)
 
+    /**
+     * Drops a legacy plaintext password once it has been moved into the
+     * Keystore-backed [com.threemail.android.data.security.SecretStore].
+     */
+    @Query("UPDATE calendar_sources SET password = NULL WHERE id = :id")
+    suspend fun clearPassword(id: Long)
+
     @Query("DELETE FROM calendar_sources WHERE id = :id")
     suspend fun delete(id: Long)
 }

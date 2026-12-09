@@ -162,15 +162,17 @@ class MailPgpOutbound @Inject constructor(
     suspend fun compose(
         accountId: Long,
         plaintext: ByteArray,
-        recipients: List<String>
+        recipients: List<String>,
+        hiddenRecipients: List<String> = emptyList()
     ): Result<CompositionOutcome> = withContext(Dispatchers.IO) {
         val cacheSnapshot = accountRepository.loadAutocryptPeerKeys(accountId)
         // Reuse the snapshot: re-loading the peer-key map inside
         // resolveKeys made every encrypted send issue the same Room read twice.
-        val resolved = resolveKeys(accountId, cacheSnapshot, recipients)
+        val allRecipients = recipients + hiddenRecipients
+        val resolved = resolveKeys(accountId, cacheSnapshot, allRecipients)
         val resolvedFromCache = resolved.keys intersect cacheSnapshot.keys
         val resolvedViaWkd = resolved.keys - cacheSnapshot.keys
-        val unresolvable = recipients.map { it.lowercase() }.toSet() - resolved.keys
+        val unresolvable = allRecipients.map { it.lowercase() }.toSet() - resolved.keys
 
         // Parse every resolved keydata up-front, exactly once per entry.
         // Entries that fail BC decode flow into `unparseable` so the
@@ -179,7 +181,15 @@ class MailPgpOutbound @Inject constructor(
         // degradation).
         val parsedByEmail: Map<String, PGPPublicKey?> =
             resolved.mapValues { (_, keyData) -> keyDataToEncryptionKey(keyData) }
-        val parsedKeys: List<PGPPublicKey> = parsedByEmail.values.filterNotNull()
+        // Bcc addresses get anonymous (wildcard key id) entries so the To/Cc
+        // recipients cannot read the Bcc list off the encrypted packet
+        // headers. An address that is also a visible recipient stays visible.
+        val visible = recipients.map { it.lowercase() }.toSet()
+        val hidden = hiddenRecipients.map { it.lowercase() }.toSet() - visible
+        val parsedKeys: List<PGPPublicKey> =
+            parsedByEmail.filterKeys { it !in hidden }.values.filterNotNull()
+        val hiddenKeys: List<PGPPublicKey> =
+            parsedByEmail.filterKeys { it in hidden }.values.filterNotNull()
         val unparseable = parsedByEmail.filterValues { it == null }.keys.toSet()
 
         // Strict mode only sends ciphertext when every recipient resolved, so
@@ -187,7 +197,7 @@ class MailPgpOutbound @Inject constructor(
         val envelopeBytes: ByteArray? = if (unresolvable.isNotEmpty() || unparseable.isNotEmpty()) {
             null
         } else {
-            when (val pgp = openPgpController.signAndEncrypt(accountId, plaintext, parsedKeys)) {
+            when (val pgp = openPgpController.signAndEncrypt(accountId, plaintext, parsedKeys, hiddenKeys)) {
                 is PgpResult.Success -> PgpMimeBuilder.buildEnvelope(pgp.data)
                 is PgpResult.Error -> {
                     Log.w(TAG, "signAndEncrypt error: ${pgp.message}")

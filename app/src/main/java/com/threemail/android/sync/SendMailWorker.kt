@@ -151,12 +151,12 @@ class SendMailWorker(
             .also { plaintextMime.writeTo(it, BCC_HEADER) }
             .toByteArray()
 
-        val recipients = buildList {
-            entry.message.to.forEach { add(it.address) }
-            entry.message.cc.forEach { add(it.address) }
-            entry.message.bcc.forEach { add(it.address) }
-        }
-        val outcome = mailPgpOutbound.compose(account.id, encryptablePlaintext, recipients).getOrElse {
+        val recipients = (entry.message.to + entry.message.cc).map { it.address }
+        // Bcc keys are added as hidden recipients so To/Cc can't learn them.
+        val hiddenRecipients = entry.message.bcc.map { it.address }
+        val outcome = mailPgpOutbound.compose(
+            account.id, encryptablePlaintext, recipients, hiddenRecipients
+        ).getOrElse {
             return kotlin.Result.failure(it)
         }
         val envelopeBytes = outcome.envelopeBytes

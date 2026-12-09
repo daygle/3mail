@@ -55,7 +55,8 @@ class CalendarSourceLegacyRowSyncTest {
                 sourceDao = sourceDao,
                 eventDao = FailingCalendarEventDao(),
                 icsClient = IcsCalendarClient(),
-                calDavClient = CalDavClient()
+                calDavClient = CalDavClient(),
+                secretStore = InMemorySecretStore()
             )
             val legacy = CalendarSource(
                 id = 7L,
@@ -107,6 +108,8 @@ class CalendarSourceLegacyRowSyncTest {
             lastErrorSourceId = id
             lastError = error
         }
+
+        override suspend fun clearPassword(id: Long) = notStubbed()
 
         override suspend fun delete(id: Long) = notStubbed()
 

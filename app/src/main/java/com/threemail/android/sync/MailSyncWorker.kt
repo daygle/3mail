@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.threemail.android.data.crypto.AutocryptLearner
 import com.threemail.android.data.remote.MailRemoteFactory
+import com.threemail.android.data.remote.fetchBacklog
 import com.threemail.android.data.repository.AccountRepository
 import com.threemail.android.data.repository.MailRepository
 import com.threemail.android.data.settings.SettingsRepository
@@ -93,7 +94,7 @@ class MailSyncWorker(
                     // messages newer than itself and get nothing back).
                     val countBefore = mailRepository.getFolderMessageCount(folder.id)
                     val cursor = if (countBefore == 0) 0L else folder.syncVersion
-                    val fetch = remote.fetchMessages(folder, cursor, limit = 100).getOrElse {
+                    val fetch = remote.fetchBacklog(folder, cursor).getOrElse {
                         Log.e(TAG, "Failed to fetch messages for folder ${folder.name}", it)
                         return@forEach
                     }

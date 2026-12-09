@@ -821,7 +821,10 @@ class SafeWebView(
         set(value) {
             field = value
             remoteContentAllowed = value
-            settings.loadsImagesAutomatically = value
+            // Images embedded in the message itself (cid: parts resolved to
+            // data: URIs) need no network, so they always render; only
+            // network images wait for the user's opt-in.
+            settings.loadsImagesAutomatically = true
             settings.blockNetworkImage = !value
             // When the user opts in to loading images, also allow http://
             // images inside the https-origin page. MIXED_CONTENT_NEVER_ALLOW

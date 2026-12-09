@@ -9,7 +9,6 @@ import com.threemail.android.data.remote.RemoteCapabilities
 import com.threemail.android.data.remote.RemoteFetch
 import com.threemail.android.data.remote.ServerHosts
 import com.threemail.android.domain.model.Account
-import com.threemail.android.domain.model.Attachment
 import com.threemail.android.domain.model.FolderType
 import com.threemail.android.domain.model.MailFolder
 import com.threemail.android.domain.model.MailMessage
@@ -167,10 +166,19 @@ class Pop3Client(private val account: Account) {
                 if (count == 0 || cursor >= count) {
                     return@withInbox RemoteFetch(emptyList(), cursor)
                 }
-                val start = maxOf((cursor + 1).toInt(), count - limit + 1, 1)
-                val messages = inbox.getMessages(start, count)
+                // Initial sync takes the newest `limit` (the synced window).
+                // An incremental sync takes the OLDEST `limit` after the
+                // cursor, and the cursor only advances past those: taking the
+                // newest page and jumping the cursor to `count` silently
+                // skipped the rest of a larger backlog.
+                val (start, end) = if (cursor == 0L) {
+                    maxOf(count - limit + 1, 1) to count
+                } else {
+                    (cursor + 1).toInt() to minOf(count.toLong(), cursor + limit).toInt()
+                }
+                val messages = inbox.getMessages(start, end)
                 val mapped = messages.map { it.toHeaderMessage() }
-                RemoteFetch(mapped, count.toLong())
+                RemoteFetch(mapped, end.toLong())
             }.let { Result.success(it) }
         } catch (e: MessagingException) {
             Result.failure(e)
@@ -181,15 +189,7 @@ class Pop3Client(private val account: Account) {
         try {
             withInbox(Folder.READ_ONLY) { inbox ->
                 val msg = messageByNumber(inbox, number) ?: return@withInbox MessageBody(null, null, emptyList())
-                val html = StringBuilder()
-                val plain = StringBuilder()
-                val attachments = mutableListOf<Attachment>()
-                MimeParsing.extractParts(msg, html, plain, attachments)
-                MessageBody(
-                    html = html.toString().takeIf { it.isNotBlank() },
-                    plain = plain.toString().takeIf { it.isNotBlank() },
-                    attachments = attachments
-                )
+                MimeParsing.extractBody(msg)
             }.let { Result.success(it) }
         } catch (e: MessagingException) {
             Result.failure(e)

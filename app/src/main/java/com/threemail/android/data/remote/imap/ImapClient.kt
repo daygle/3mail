@@ -18,7 +18,6 @@ import com.threemail.android.data.remote.idle.IdleLoop
 import com.threemail.android.domain.model.Account
 import com.threemail.android.domain.model.AccountType
 import com.threemail.android.domain.model.Security
-import com.threemail.android.domain.model.Attachment
 import com.threemail.android.domain.model.EmailAddress
 import com.threemail.android.domain.model.FolderType
 import com.threemail.android.domain.model.MailFolder
@@ -41,8 +40,6 @@ import javax.mail.Flags
 import javax.mail.Folder
 import javax.mail.Message
 import javax.mail.MessagingException
-import javax.mail.Multipart
-import javax.mail.Part
 import javax.mail.Session
 import javax.mail.Store
 import javax.mail.UIDFolder
@@ -214,6 +211,10 @@ class ImapClient(
      *
      * Uses [Store.hasCapability] against the connected [Store] directly so we
      * don't pay for a per-account INBOX open just to inspect capabilities.
+     *
+     * Connection errors are thrown rather than read as "no IDLE": a phone that
+     * is offline when push starts would otherwise turn push off for the whole
+     * session. The push service retries a failed probe with backoff.
      */
     suspend fun supportsIdle(): Boolean = withContext(Dispatchers.IO) {
         var store: Store? = null
@@ -224,8 +225,6 @@ class ImapClient(
             // `IMAPStore` today; the null branch keeps us safe if a
             // non-IMAP adapter is ever swapped in.
             (store as? IMAPStore)?.hasCapability("IDLE") ?: false
-        } catch (e: Exception) {
-            false
         } finally {
             runCatching { store?.close() }
         }
@@ -621,15 +620,7 @@ class ImapClient(
         try {
             withFolder(folderServerId, Folder.READ_ONLY) { folder ->
                 val msg = folder.getMessageByUID(uid) ?: return@withFolder MessageBody(null, null, emptyList())
-                val html = StringBuilder()
-                val plain = StringBuilder()
-                val attachments = mutableListOf<Attachment>()
-                extractParts(msg, html, plain, attachments)
-                MessageBody(
-                    html = html.toString().takeIf { it.isNotBlank() },
-                    plain = plain.toString().takeIf { it.isNotBlank() },
-                    attachments = attachments
-                )
+                MimeParsing.extractBody(msg)
             }.let { Result.success(it) }
         } catch (e: RecoverableAuthException) {
             throw e
@@ -655,7 +646,7 @@ class ImapClient(
         try {
             withFolder(folderServerId, Folder.READ_ONLY) { folder ->
                 val msg = folder.getMessageByUID(uid) ?: throw MessagingException("Message not found")
-                val part = findAttachmentPart(msg, fileName)
+                val part = MimeParsing.findAttachmentPart(msg, fileName)
                     ?: throw MessagingException("Attachment '$fileName' not found")
                 destFile.parentFile?.mkdirs()
                 part.inputStream.use { input ->
@@ -1023,62 +1014,6 @@ class ImapClient(
             uid = uid,
             remoteId = uid.toString()
         )
-    }
-
-    private fun extractParts(
-        part: Part,
-        html: StringBuilder,
-        plain: StringBuilder,
-        attachments: MutableList<Attachment>
-    ) {
-        try {
-            val disposition = part.disposition
-            val fileName = part.fileName
-            val isAttachment = Part.ATTACHMENT.equals(disposition, ignoreCase = true) ||
-                (!fileName.isNullOrBlank() && !part.isMimeType("multipart/*"))
-
-            when {
-                isAttachment -> attachments.add(
-                    Attachment(
-                        fileName = fileName ?: "attachment",
-                        mimeType = part.contentType?.substringBefore(";")?.trim() ?: "application/octet-stream",
-                        size = part.size.toLong().coerceAtLeast(0),
-                        remoteId = fileName
-                    )
-                )
-                part.isMimeType("text/html") -> html.append(part.content?.toString().orEmpty())
-                part.isMimeType("text/plain") -> plain.append(part.content?.toString().orEmpty())
-                part.isMimeType("multipart/*") -> {
-                    val multipart = part.content as? Multipart ?: return
-                    for (i in 0 until multipart.count) {
-                        extractParts(multipart.getBodyPart(i), html, plain, attachments)
-                    }
-                }
-                part.isMimeType("message/rfc822") -> {
-                    (part.content as? Part)?.let { extractParts(it, html, plain, attachments) }
-                }
-            }
-        } catch (_: Exception) {
-            // Skip parts we cannot decode rather than failing the whole message.
-        }
-    }
-
-    private fun findAttachmentPart(part: Part, targetName: String): Part? {
-        return try {
-            if (part.isMimeType("multipart/*")) {
-                val multipart = part.content as? Multipart ?: return null
-                for (i in 0 until multipart.count) {
-                    findAttachmentPart(multipart.getBodyPart(i), targetName)?.let { return it }
-                }
-                null
-            } else if (part.fileName == targetName) {
-                part
-            } else {
-                null
-            }
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun resolveFolderType(

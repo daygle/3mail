@@ -37,7 +37,8 @@ class CalendarSourceAddCalDavSourcesTest {
             sourceDao = sourceDao,
             eventDao = FailingCalendarEventDao(),
             icsClient = IcsCalendarClient(),
-            calDavClient = CalDavClient()
+            calDavClient = CalDavClient(),
+            secretStore = InMemorySecretStore()
         )
         // Valid collection first: a per-calendar check would have persisted it
         // before reaching the bad href.
@@ -94,6 +95,8 @@ class CalendarSourceAddCalDavSourcesTest {
         override suspend fun markSynced(id: Long, syncedAt: Long) = notStubbed()
 
         override suspend fun markSyncError(id: Long, error: String) = notStubbed()
+
+        override suspend fun clearPassword(id: Long) = notStubbed()
 
         override suspend fun delete(id: Long) = notStubbed()
 
