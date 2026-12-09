@@ -21,6 +21,11 @@ buildscript {
             classpath("org.apache.httpcomponents:httpclient:4.5.14")
             // Uncontrolled recursion in commons-lang3 < 3.18.0 (via commons-compress).
             classpath("org.apache.commons:commons-lang3:3.22.0")
+            // Deserialization memory exhaustion in Guava < 33.7.2
+            // (CVE-2026-102554). AGP's sdk-common 32.5.3 asks for guava
+            // 33.4.0-jre on this plugin classpath; the floor in
+            // app/build.gradle.kts only covers the app's configurations.
+            classpath("com.google.guava:guava:33.7.2-jre")
             // DoS via compressed JWE in jose4j (via bundletool).
             classpath("org.bitbucket.b_c:jose4j:0.9.7")
         }
