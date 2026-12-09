@@ -43,7 +43,7 @@ A modern, full-featured Android mail client supporting IMAP (push), Gmail (OAuth
 
 ## Tech Stack
 
-- **Kotlin** 2.4.21 + **Jetpack Compose** (Compose BOM 2026.12.00)
+- **Kotlin** 2.5.0 + **Jetpack Compose** (Compose BOM 2026.12.00)
 - **Hilt** 2.60.1 for dependency injection. Note: `androidx.hilt:hilt-work` is intentionally **not** used - see [`sync/ThreeMailWorkerFactory.kt`](app/src/main/java/com/threemail/android/sync/ThreeMailWorkerFactory.kt) for the manual `WorkerFactory` dispatch that replaces `@HiltWorker` under KSP2.
 - **Room** 2.8.5 (local database at schema version 26; migrations `MIGRATION_4_5` … `MIGRATION_25_26` in [`Migrations.kt`](app/src/main/java/com/threemail/android/data/local/migrations/Migrations.kt)). Schema JSON export is currently disabled (see note in `app/build.gradle.kts`), so no `app/schemas/` snapshot is kept in the tree.
 - **Bouncy Castle** 1.87 (`bcpg-jdk18on` + `bcprov-jdk18on`) for the in-app OpenPGP path (key generation, PGP/MIME sign+encrypt, decrypt+verify)
