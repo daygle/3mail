@@ -95,6 +95,25 @@ kotlin {
     }
 }
 
+// Hilt/Dagger 2.61's compiler reads Kotlin metadata with its own
+// kotlin-metadata-jvm 2.3.21, which rejects metadata newer than 2.4.x. Under
+// Kotlin 2.5 the Hilt aggregating task then fails with:
+//   [Hilt] Provided Metadata instance has version 2.5.0, while maximum
+//   supported version is 2.4.0. To support newer versions, update the
+//   kotlin-metadata-jvm library.
+// There is no newer Hilt release yet, so put the kotlin-metadata-jvm that
+// matches the Kotlin compiler on every configuration that resolves it. Only
+// the version is raised - the artifact is a build-time library and is not
+// packaged in the app. The version follows libs.versions.toml, so a future
+// Kotlin bump keeps the two in step.
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin" && requested.name == "kotlin-metadata-jvm") {
+            useVersion(libs.versions.kotlin.get())
+        }
+    }
+}
+
 // The Room Gradle plugin (alias(libs.plugins.androidx.room) in plugins {})
 // MANDATES a schemaDirectory extension at configuration time even when no
 // Room database declares exportSchema=true (Utils.kt:52). We disable
