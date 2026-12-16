@@ -25,7 +25,7 @@ buildscript {
             // (CVE-2026-102554). AGP's sdk-common 32.5.3 asks for guava
             // 33.4.0-jre on this plugin classpath; the floor in
             // app/build.gradle.kts only covers the app's configurations.
-            classpath("com.google.guava:guava:33.7.2-jre")
+            classpath("com.google.guava:guava:33.8.0-jre")
             // DoS via compressed JWE in jose4j (via bundletool).
             classpath("org.bitbucket.b_c:jose4j:0.9.7")
         }
