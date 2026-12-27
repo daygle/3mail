@@ -29,7 +29,7 @@ possible.
 
 ## Response and disclosure
 
-- Reports are acknowledged within 3 business days.
+- This is a small project, so there is no guaranteed response time.
 - We will work with you to reproduce, fix, and coordinate a release.
 - We ask that you allow us 90 days from acknowledgment before any public
   disclosure, so users have time to upgrade.
