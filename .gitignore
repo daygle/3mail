@@ -33,3 +33,16 @@ nul
 *.log
 *.swp
 *.bak
+
+# Secrets and signing keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+keystore.properties
+
+# Editor, system and log files
+.vscode/
