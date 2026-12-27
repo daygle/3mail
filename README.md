@@ -122,8 +122,9 @@ The fix, [`sync/ThreeMailWorkerFactory.kt`](app/src/main/java/com/threemail/andr
 
 **`CodeQL`** ([`.github/workflows/codeql.yml`](.github/workflows/codeql.yml)):
 
-- Runs the java-kotlin CodeQL analysis on every push to `main`, every PR, and a weekly schedule, using **`build-mode: none`** extraction (no Gradle build required).
-- Uses advanced setup with the codeql-action release `codeql-bundle-v2.27.1` instead of GitHub's default setup. Default setup still served CodeQL 2.27.0, whose Kotlin extractor aborts on Kotlin 2.4.20 with `KotlinVersionTooRecentError` ([github/codeql#22381](https://github.com/github/codeql/issues/22381)); Kotlin 2.4.20 support landed in CodeQL 2.27.1. Once default setup reliably serves ≥ 2.27.1, this workflow can be deleted and default setup re-enabled in **Settings → Code security**.
+- Scans the Kotlin code and the workflow files on every push to `main`, every PR, and a weekly schedule.
+- Compiles the app for the Kotlin scan (`build-mode: manual`), because CodeQL cannot read Kotlin without a build. That build uses an older Kotlin than the app, as CodeQL does not support Kotlin 2.5 yet.
+- Uses advanced setup. Leave GitHub's default setup off: it fails on this app's Kotlin version, and GitHub rejects this workflow's results while it is on.
 
 ## License
 
